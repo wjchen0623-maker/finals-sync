@@ -87,8 +87,10 @@ def report(s):
             if not done and left and not any(t in task for t in ("自留","考试","不可用","休息")):
                 available.setdefault(course, []).append((d, left, times))
     for c, blocks in available.items():
-        if s.get("考试/"+c) and any(d >= s["考试/"+c] for d,_,_ in blocks):
-            risks.append(f"{c} 考试当日或之后仍有学习块，请核对用途")
+        flagged = [(d,m,t) for d,m,t in blocks if s.get("考试/"+c) and d >= s["考试/"+c]]
+        if flagged:
+            detail = "、".join(f"{d} {t}" for d,_,t in flagged)
+            risks.append(f"{c} 考试当日或之后仍有 {len(flagged)} 块，剩余 {sum(m for _,m,_ in flagged)} 分钟，请核对用途 · {detail}")
     demand = {}
     for k, x in s.items():
         if not x or not k.startswith("掌握/"):

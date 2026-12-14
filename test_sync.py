@@ -35,6 +35,8 @@ class Ledger(unittest.TestCase):
         result=self.call("0","考试/A",exam,"掌握/A/T","2 3 150 "+self.today+" <script>",
                          "日/"+d,"08:00-09:00 A 合练|09:00-10:00 机动","日/"+exam,"08:00-12:00 A")
         self.assertIn("缺 90 分钟",result)
+        self.assertIn("剩余 240 分钟",result)
+        self.assertIn(exam+" 08:00-12:00",result)
         self.assertIn("最多 60 分钟",result)
         self.assertNotIn("<script>",(self.root/"index.html").read_text(encoding="utf8"))
         self.assertTrue(Path(self.call("backup").strip()).is_file())
