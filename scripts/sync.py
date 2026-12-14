@@ -1,42 +1,255 @@
-import sys, sqlite3, json, os
+"""Local multi-session study ledger. Python 3.10+, standard library only."""
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+from datetime import date, datetime, timedelta
+from html import escape
 from pathlib import Path
-from datetime import datetime,date,timedelta
-sys.stdout.reconfigure(encoding="utf-8")
-root=Path(os.getenv("FINALS_HOME",str(Path.home()/".finals-sync")))
-root.mkdir(exist_ok=True)
-db=sqlite3.connect(root/"study.db",timeout=10)
-db.execute("BEGIN IMMEDIATE")
-db.execute("CREATE TABLE IF NOT EXISTS log(v INTEGER PRIMARY KEY, stamp TEXT, changes TEXT)")
-state={}
-v=0
-for v,stamp,payload in db.execute("SELECT * FROM log ORDER BY v"):
-    state.update(json.loads(payload))
-args=sys.argv[1:]
-if args and args[0]=="history":
-    for row in db.execute("SELECT * FROM log ORDER BY v DESC LIMIT 10"): print(*row)
-    sys.exit()
-if args:
-    expected,*pairs=args
-    if int(expected)!=v: sys.exit("版本冲突，请重新读取并合并")
-    if not pairs or len(pairs)%2: sys.exit("需要键值对")
-    delta=dict(zip(pairs[::2],pairs[1::2]))
-    if len(delta)*2!=len(pairs): sys.exit("重复键")
-    for key,val in delta.items():
-        if key.startswith("日/"):
-            date.fromisoformat(key[2:])
-            end="00:00"
-            for block in val.split("|") if val else []:
-                times,task=block.strip().split(maxsplit=1)
-                a,b=times.split("-")
-                for t in (a,b):
-                    if datetime.strptime(t,"%H:%M").strftime("%H:%M")!=t: sys.exit("时间格式错误")
-                if not end<=a<b: sys.exit("时段重叠或次序错误")
-                end=b
-        elif not key.startswith(("科/","约束/","进度/","周/","依据/")): sys.exit("未知键")
-    state.update(delta)
-    v+=1
-    db.execute("INSERT INTO log VALUES(?,?,?)",(v,datetime.now().isoformat(timespec="seconds"),json.dumps(delta,ensure_ascii=False)))
-db.commit()
-print("版本",v,datetime.now().isoformat(timespec="minutes"))
-for k,x in sorted(state.items()):
-    if x and (not k.startswith("日/") or k[2:]>=str(date.today()-timedelta(days=1))): print(k,x)
+
+HOME = Path(os.environ.get("FINALS_HOME", Path.home() / ".finals-sync"))
+NOW = datetime.now()
+TODAY = NOW.date()
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def day(s):
+    d = date.fromisoformat(s)
+    check(str(d) == s, "日期请用 YYYY-MM-DD")
+    return d
+
+
+def minute(t):
+    x = datetime.strptime(t, "%H:%M")
+    check(x.strftime("%H:%M") == t, "请用 HH:MM")
+    return x.hour * 60 + x.minute
+
+
+def slots(value):
+    end = 0
+    for block in value.split("|") if value else []:
+        times, task = block.strip().split(maxsplit=1)
+        a, b = map(minute, times.split("-"))
+        check(end <= a < b, "时段重叠或次序错误")
+        end = b
+        yield a, b, times, task
+
+
+def validate(k, x):
+    kind, name = k.split("/", 1)
+    check(name.strip() and kind in "日 科 约束 进度 周 依据 考试 目标 掌握 完成 关联 已读".split(), "未知键")
+    if kind == "日":
+        day(name)
+        list(slots(x))
+    if not x:
+        return
+    if kind in ("考试", "目标"):
+        day(x)
+    if kind == "掌握":
+        course, topic = name.split("/", 1)
+        level, weight, minutes, tested, evidence = x.split(maxsplit=4)
+        check(course and topic and level in "0 1 2 3 4".split() and weight in ("1","2","3")
+              and 0 <= int(minutes) <= 9999 and day(tested) <= TODAY and evidence.strip(),
+              "掌握值应为 级别0-4 权重1-3 剩余分钟 评估日期 依据")
+    if kind == "完成":
+        d, start = name.split("/")
+        check(day(d) <= TODAY and minute(start) >= 0, "不能提前完成未来日期")
+
+
+def memory():
+    config = HOME / "courses.json"
+    if config.exists():
+        for course, path in json.loads(config.read_text(encoding="utf-8-sig")).items():
+            try:
+                yield course, hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+            except OSError:
+                yield course, "不可读"
+
+
+def report(s):
+    available, days, topics, risks = {}, [], [], []
+    now = NOW.hour * 60 + NOW.minute
+    for k, x in sorted(s.items()):
+        if not x or not k.startswith("日/") or day(k[2:]) < TODAY:
+            continue
+        d = k[2:]
+        for a, b, times, task in slots(x):
+            course = task.split()[0]
+            done = bool(s.get("完成/" + d + "/" + times[:5]))
+            left = max(0, b - max(a, now if d == str(TODAY) else 0))
+            label = "已完成" if done else "待核实" if not left else "进行中" if left < b-a else "计划"
+            days.append((d, times, task, label))
+            if not done and left and not any(t in task for t in ("自留","考试","不可用","休息")):
+                available.setdefault(course, []).append((d, left, times))
+    for c, blocks in available.items():
+        if s.get("考试/"+c) and any(d >= s["考试/"+c] for d,_,_ in blocks):
+            risks.append(f"{c} 考试当日或之后仍有学习块，请核对用途")
+    demand = {}
+    for k, x in s.items():
+        if not x or not k.startswith("掌握/"):
+            continue
+        _, c, topic = k.split("/", 2)
+        level, weight, mins, tested, evidence = x.split(maxsplit=4)
+        l = int(level)
+        due = day(tested) + timedelta(days=[0,1,1,3,7][l])
+        deadline = min(filter(bool, [s.get("考试/"+c), s.get("目标/"+c)]), default=None)
+        if s.get("考试/"+c) and day(s["考试/"+c]) < TODAY:
+            continue
+        if deadline:
+            due = min(due, day(deadline) - timedelta(days=int(deadline == s.get("考试/"+c))))
+        demand[c] = demand.get(c, 0) + int(mins)
+        topics.append((c, topic, l, int(weight), int(mins), due, deadline, evidence))
+    pressure, deficit = {}, {}
+    for c, need in demand.items():
+        cap = sum(m for d,m,_ in available.get(c, [])
+                  if d < (s.get("考试/"+c) or "9999-12-31") and d <= (s.get("目标/"+c) or "9999-12-31"))
+        pressure[c] = min(3, need / max(1, cap))
+        deficit[c] = max(0, need - cap)
+        if need > cap:
+            risks.append(f"{c} 已录任务需 {need} 分钟，已排可用 {cap} 分钟，缺 {need-cap} 分钟")
+    queue = []
+    for c, topic, l, w, mins, due, limit, evidence in topics:
+        gap = (day(limit)-TODAY).days if limit else None
+        score = w*(5-l) + 4*pressure[c] + (10/max(1,gap) if gap is not None else 0) + (6 if due <= TODAY else 0)
+        queue.append((round(score,2), c, topic, f"L{l}", str(due), mins, evidence))
+    queue.sort(reverse=True)
+    remaining = {(c,t): m for _,c,t,_,_,m,_ in queue}
+    for d, m, times in available.get("机动", []):
+        for _, c, topic, _, due, mins, _ in queue:
+            if d >= (s.get("考试/"+c) or "9999-12-31") or d > (s.get("目标/"+c) or "9999-12-31"):
+                continue
+            used = min(m, deficit[c], remaining[c,topic])
+            if used:
+                risks.append(f"建议 {d} {times} 机动块优先补 {c} {topic}，最多 {used} 分钟")
+                deficit[c] -= used
+                remaining[c,topic] -= used
+                break
+    for c,missing in deficit.items():
+        if missing:
+            risks.append(f"{c} 机动后仍缺 {missing} 分钟，需调配或缩减范围")
+    return days, queue, risks
+
+
+def board(s, version, days, queue, risks):
+    def table(head, rows):
+        return ("<div><table><tr>" + "".join(f"<th>{h}</th>" for h in head.split()) + "</tr>" +
+                "".join("<tr>"+"".join(f"<td>{escape(str(x))}</td>" for x in row)+"</tr>" for row in rows)
+                + "</table></div>")
+    today = [row for row in days if row[0] == str(TODAY)]
+    counts = [("今日完成",f"{sum(r[-1]=='已完成' for r in today)} / {len(today)}"),
+              ("到期诊断与复测",sum(r[4]<=str(TODAY) for r in queue)),("已评估知识点",len(queue))]
+    page = """<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>复习总览</title><style>
+body{max-width:1040px;margin:auto;background:#f4f6f1;color:#183632;font:16px/1.6 system-ui;padding:4vw}
+header{letter-spacing:2px;color:#337970}section{display:flex;gap:12px;flex-wrap:wrap}
+article,div{background:white;border-radius:14px;overflow:auto}article{padding:18px;flex:1;min-width:110px}
+b{display:block;font-size:28px;color:#097362}h2{margin-top:32px;font-size:19px}
+table{border-collapse:collapse;width:100%;text-align:left}td,th{padding:12px;border-bottom:1px solid #edf1ee}
+th{background:#174c47;color:white;white-space:nowrap}td:first-child,td:nth-child(2){white-space:nowrap}
+p{color:#915513}summary{cursor:pointer;margin:22px 0}</style><body>"""
+    page += f"<header>FINALS / {NOW:%Y.%m.%d · %H:%M} · v{version}</header><h1>复习总览</h1><section>"
+    page += "".join(f"<article>{k}<b>{x}</b></article>" for k,x in counts)+"</section>"
+    page += "".join(f"<p>{escape(x)}</p>" for x in risks)
+    page += "<h2>今天</h2>"+(table("日期 时段 内容 状态",today) if today else "今天暂无安排")
+    page += "<h2>优先队列</h2>"+(table("优先分 课程 知识点 掌握 复测 剩余分钟 依据",queue) if queue else "尚无评估证据，掌握度未知")
+    courses = sorted({k.split("/")[1] for k in s if s[k] and k.startswith(("科/","掌握/","进度/","考试/","目标/"))})
+    overview = []
+    for c in courses:
+        items = [x.split(maxsplit=4) for k,x in s.items() if x and k.startswith("掌握/"+c+"/")]
+        total = sum(minute(t[6:])-minute(t[:5]) for d,t,task,label in days
+                    if (day(d)-TODAY).days < 7 and task.split()[0]==c and label in ("计划","进行中")
+                    and not any(word in task for word in ("自留","考试","不可用","休息")))
+        passed = sum(int(x[0])>=3 for x in items)
+        overview.append((c, s.get("考试/"+c) or "待确认",s.get("目标/"+c) or "—",
+                         f"{total//60}h {total%60}m",f"{passed} / {len(items)}" if items else "未知"))
+    page += "<h2>各科概览</h2>"+table("课程 考试 目标日 7天排课含当前整块 独立通过/已评估",overview)
+    page += "<h2>断点与期限</h2>"+table("项目 记录",[(k,x) for k,x in sorted(s.items()) if x and k.startswith(("进度/","关联/","考试/","目标/"))])
+    page += "<details><summary>展开后续日程</summary>"+table("日期 时段 内容 状态",days[len(today):])+"</details>本地快照 · 每次同步后重新打开或刷新页面</body></html>"
+    tmp = HOME / f"board-{os.getpid()}.tmp"
+    tmp.write_text(page,encoding="utf-8")
+    tmp.replace(HOME / "index.html")
+
+
+def main(args):
+    HOME.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(HOME/"study.db", timeout=10)
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("CREATE TABLE IF NOT EXISTS log(v INTEGER PRIMARY KEY, stamp TEXT, changes TEXT)")
+    s, v = {}, 0
+    for v, _, payload in db.execute("SELECT * FROM log ORDER BY v"):
+        s.update(json.loads(payload))
+    if args == ["history"]:
+        for row in db.execute("SELECT * FROM log ORDER BY v DESC LIMIT 10"):
+            print(*row)
+        return
+    if args == ["backup"]:
+        db.commit()
+        path = HOME / NOW.strftime("backup-%Y%m%d-%H%M%S-%f.db")
+        with sqlite3.connect(path) as dest:
+            db.backup(dest)
+        print(path)
+        return
+    delta = {}
+    if args and args != ["brief"]:
+        expected, *pairs = args
+        check(int(expected)==v, "版本冲突，请重新读取并合并")
+        check(pairs and len(pairs)%2==0, "需要键值对")
+        delta = dict(zip(pairs[::2],pairs[1::2]))
+        check(len(delta)*2==len(pairs), "重复键")
+        for k,x in delta.items():
+            validate(k,x)
+        old = s.copy()
+        s.update(delta)
+        for k,x in s.items():
+            if x and k.startswith("完成/"):
+                _, d, start = k.split("/")
+                key = "日/"+d
+                def lookup(data):
+                    return next(((t,task) for _,_,t,task in slots(data.get(key,"")) if t.startswith(start)), None)
+                check(lookup(s) and (not old.get(k) or lookup(old)==lookup(s)), "已完成时段不可移动或替换")
+                check(d < str(TODAY) or start <= NOW.strftime("%H:%M"), "不能提前完成")
+    days, queue, risks = report(s)
+    for c,h in memory():
+        if h=="不可读" or s.get("已读/"+c)!=h:
+            risks.append(f"核对 MEMORY.md · {c} · {h}")
+    if delta:
+        v += 1
+        db.execute("INSERT INTO log VALUES(?,?,?)",(v,NOW.isoformat(timespec="seconds"),json.dumps(delta,ensure_ascii=False)))
+    db.commit()
+    print("版本",v,NOW.isoformat(timespec="minutes"))
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT max(v) FROM log").fetchone()[0] in (None,v):
+            board(s,v,days,queue,risks)
+        db.commit()
+    except (OSError,sqlite3.Error) as e:
+        print("台账已读取或提交，看板刷新失败",e)
+    for r in risks:
+        print(r)
+    for item in queue[:5]:
+        print("优先分/科目/主题/等级/复测/剩余分钟/依据",*item)
+    for k,x in sorted(s.items()):
+        if not x or k.startswith("已读/"):
+            continue
+        if k.startswith("日/") and (day(k[2:])<TODAY-timedelta(days=1) or
+                                  (args==["brief"] and day(k[2:])>TODAY+timedelta(days=1))):
+            continue
+        if args==["brief"] and k.startswith(("依据/","周/","掌握/","完成/")):
+            continue
+        print(k,x)
+    for d,t,task,label in days:
+        if d==str(TODAY):
+            print(label,t,task)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        main(sys.argv[1:])
+    except (ValueError,sqlite3.Error,OSError) as e:
+        sys.exit(str(e))
