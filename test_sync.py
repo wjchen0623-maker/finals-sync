@@ -32,14 +32,29 @@ class Ledger(unittest.TestCase):
     def test_plan(self):
         d=str(date.today()+timedelta(days=1))
         exam=str(date.today()+timedelta(days=2))
-        result=self.call("0","考试/A",exam,"掌握/A/T","2 3 150 "+self.today+" <script>",
+        self.call("0","掌握/A/T","2 3 150 "+self.today+" <script>",
                          "日/"+d,"08:00-09:00 A 合练|09:00-10:00 机动","日/"+exam,"08:00-12:00 A")
+        result=self.call("1","考试/A",exam)
         self.assertIn("缺 90 分钟",result)
         self.assertIn("剩余 240 分钟",result)
         self.assertIn(exam+" 08:00-12:00",result)
         self.assertIn("最多 60 分钟",result)
         self.assertNotIn("<script>",(self.root/"index.html").read_text(encoding="utf8"))
         self.assertTrue(Path(self.call("backup").strip()).is_file())
+
+    def test_confirmed_time(self):
+        d=str(date.today()+timedelta(days=3))
+        self.call("0","考试/A",d,"考时/A","14:00-16:00","日/"+d,"14:00-16:00 A考试")
+        self.call("1","日/"+d,"14:00-16:00 B",ok=False)
+        self.call("1","日/"+d,"14:00-16:00 A考试|16:00-17:00 B")
+        self.call("2","日/"+d,"14:00-16:00 A考试|17:00-18:00 A",ok=False)
+
+    def test_candidate(self):
+        d,e,f=[str(date.today()+timedelta(days=i)) for i in (1,2,3)]
+        self.call("0","候选/A",f+","+e,"日/"+d,"10:00-11:00 A")
+        self.call("1","日/"+e,"10:00-11:00 A",ok=False)
+        self.call("1","日/"+f,"10:00-11:00 A",ok=False)
+        self.call("1","考试/A",f,"日/"+e,"10:00-11:00 A")
 
     def test_lock(self):
         k="日/2024-01-01"

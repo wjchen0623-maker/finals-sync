@@ -42,7 +42,7 @@ def slots(value):
 
 def validate(k, x):
     kind, name = k.split("/", 1)
-    check(name.strip() and kind in "日 科 约束 进度 周 依据 考试 目标 掌握 完成 关联 已读".split(), "未知键")
+    check(name.strip() and kind in "日 科 约束 进度 周 依据 考试 候选 考时 目标 掌握 完成 关联 已读".split(), "未知键")
     if kind == "日":
         day(name)
         list(slots(x))
@@ -50,6 +50,12 @@ def validate(k, x):
         return
     if kind in ("考试", "目标"):
         day(x)
+    if kind == "候选":
+        for d in x.split(","):
+            day(d)
+    if kind == "考时":
+        list(slots(x+" exam"))
+        check(len(x)==11 and "|" not in x, "考时格式 HH:MM-HH:MM")
     if kind == "掌握":
         course, topic = name.split("/", 1)
         level, weight, minutes, tested, evidence = x.split(maxsplit=4)
@@ -71,9 +77,41 @@ def memory():
                 yield course, "不可读"
 
 
+def cutoff(s, c):
+    candidates = s.get("候选/"+c)
+    return s.get("考试/"+c) or (min(candidates.split(",")) if candidates else None)
+
+
+def guard_schedule(s, old, delta):
+    for k, value in s.items():
+        if not value or not k.startswith("考时/"):
+            continue
+        c = k[3:]
+        d = s.get("考试/"+c)
+        check(d, "考时需要已确认考试日期")
+        blocks = list(slots(s.get("日/"+d, "")))
+        check(any(t==value and task in (c+"考试",c+" 考试") for _,_,t,task in blocks),
+              f"必须保留 {d} {value} {c}考试，请在同次提交中更新日程")
+    for k, x in delta.items():
+        if not k.startswith("日/") or day(k[2:]) < TODAY:
+            continue
+        previous = set(slots(old.get(k,"")))
+        for block in slots(x):
+            if block in previous:
+                continue
+            task = block[-1]
+            c = task.split()[0]
+            limit = cutoff(s,c)
+            if limit and k[2:] >= limit and task not in (c+" 考试", c+" 不可用", c+" 休息"):
+                raise ValueError(f"{c} 已确认或最早候选考试日 {limit}，该科复习须排在此前")
+
+
 def report(s):
     available, days, topics, risks = {}, [], [], []
     now = NOW.hour * 60 + NOW.minute
+    for key, val in sorted(s.items()):
+        if val and key.startswith("候选/") and not s.get("考试/"+key[3:]):
+            risks.append(f"{key[3:]} 考期未确认 · {val} · 按最早候选日倒排至 {day(min(val.split(',')))-timedelta(days=1)} 或更早目标日")
     for k, x in sorted(s.items()):
         if not x or not k.startswith("日/") or day(k[2:]) < TODAY:
             continue
@@ -87,10 +125,10 @@ def report(s):
             if not done and left and not any(t in task for t in ("自留","考试","不可用","休息")):
                 available.setdefault(course, []).append((d, left, times))
     for c, blocks in available.items():
-        flagged = [(d,m,t) for d,m,t in blocks if s.get("考试/"+c) and d >= s["考试/"+c]]
+        flagged = [(d,m,t) for d,m,t in blocks if cutoff(s,c) and d >= cutoff(s,c)]
         if flagged:
             detail = "、".join(f"{d} {t}" for d,_,t in flagged)
-            risks.append(f"{c} 考试当日或之后仍有 {len(flagged)} 块，剩余 {sum(m for _,m,_ in flagged)} 分钟，请核对用途 · {detail}")
+            risks.append(f"{c} 考试或最早候选日及之后仍有 {len(flagged)} 块，剩余 {sum(m for _,m,_ in flagged)} 分钟，请核对用途 · {detail}")
     demand = {}
     for k, x in s.items():
         if not x or not k.startswith("掌握/"):
@@ -99,17 +137,17 @@ def report(s):
         level, weight, mins, tested, evidence = x.split(maxsplit=4)
         l = int(level)
         due = day(tested) + timedelta(days=[0,1,1,3,7][l])
-        deadline = min(filter(bool, [s.get("考试/"+c), s.get("目标/"+c)]), default=None)
-        if s.get("考试/"+c) and day(s["考试/"+c]) < TODAY:
+        deadline = min(filter(bool, [cutoff(s,c), s.get("目标/"+c)]), default=None)
+        if cutoff(s,c) and day(cutoff(s,c)) < TODAY:
             continue
         if deadline:
-            due = min(due, day(deadline) - timedelta(days=int(deadline == s.get("考试/"+c))))
+            due = min(due, day(deadline) - timedelta(days=int(deadline == cutoff(s,c))))
         demand[c] = demand.get(c, 0) + int(mins)
         topics.append((c, topic, l, int(weight), int(mins), due, deadline, evidence))
     pressure, deficit = {}, {}
     for c, need in demand.items():
         cap = sum(m for d,m,_ in available.get(c, [])
-                  if d < (s.get("考试/"+c) or "9999-12-31") and d <= (s.get("目标/"+c) or "9999-12-31"))
+                  if d < (cutoff(s,c) or "9999-12-31") and d <= (s.get("目标/"+c) or "9999-12-31"))
         pressure[c] = min(3, need / max(1, cap))
         deficit[c] = max(0, need - cap)
         if need > cap:
@@ -123,7 +161,7 @@ def report(s):
     remaining = {(c,t): m for _,c,t,_,_,m,_ in queue}
     for d, m, times in available.get("机动", []):
         for _, c, topic, _, due, mins, _ in queue:
-            if d >= (s.get("考试/"+c) or "9999-12-31") or d > (s.get("目标/"+c) or "9999-12-31"):
+            if d >= (cutoff(s,c) or "9999-12-31") or d > (s.get("目标/"+c) or "9999-12-31"):
                 continue
             used = min(m, deficit[c], remaining[c,topic])
             if used:
@@ -159,7 +197,7 @@ p{color:#915513}summary{cursor:pointer;margin:22px 0}</style><body>"""
     page += "".join(f"<p>{escape(x)}</p>" for x in risks)
     page += "<h2>今天</h2>"+(table("日期 时段 内容 状态",today) if today else "今天暂无安排")
     page += "<h2>优先队列</h2>"+(table("优先分 课程 知识点 掌握 复测 剩余分钟 依据",queue) if queue else "尚无评估证据，掌握度未知")
-    courses = sorted({k.split("/")[1] for k in s if s[k] and k.startswith(("科/","掌握/","进度/","考试/","目标/"))})
+    courses = sorted({k.split("/")[1] for k in s if s[k] and k.startswith(("科/","掌握/","进度/","考试/","候选/","考时/","目标/"))})
     overview = []
     for c in courses:
         items = [x.split(maxsplit=4) for k,x in s.items() if x and k.startswith("掌握/"+c+"/")]
@@ -170,7 +208,7 @@ p{color:#915513}summary{cursor:pointer;margin:22px 0}</style><body>"""
         overview.append((c, s.get("考试/"+c) or "待确认",s.get("目标/"+c) or "—",
                          f"{total//60}h {total%60}m",f"{passed} / {len(items)}" if items else "未知"))
     page += "<h2>各科概览</h2>"+table("课程 考试 目标日 7天排课含当前整块 独立通过/已评估",overview)
-    page += "<h2>断点与期限</h2>"+table("项目 记录",[(k,x) for k,x in sorted(s.items()) if x and k.startswith(("进度/","关联/","考试/","目标/"))])
+    page += "<h2>断点与期限</h2>"+table("项目 记录",[(k,x) for k,x in sorted(s.items()) if x and k.startswith(("进度/","关联/","考试/","候选/","考时/","目标/"))])
     page += "<details><summary>展开后续日程</summary>"+table("日期 时段 内容 状态",days[len(today):])+"</details>本地快照 · 每次同步后重新打开或刷新页面</body></html>"
     tmp = HOME / f"board-{os.getpid()}.tmp"
     tmp.write_text(page,encoding="utf-8")
@@ -207,6 +245,7 @@ def main(args):
             validate(k,x)
         old = s.copy()
         s.update(delta)
+        guard_schedule(s,old,delta)
         for k,x in s.items():
             if x and k.startswith("完成/"):
                 _, d, start = k.split("/")
