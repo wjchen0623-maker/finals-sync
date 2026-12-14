@@ -42,7 +42,7 @@ def slots(value):
 
 def validate(k, x):
     kind, name = k.split("/", 1)
-    check(name.strip() and kind in "日 科 约束 进度 周 依据 考试 候选 考时 目标 掌握 完成 关联 已读".split(), "未知键")
+    check(name.strip() and kind in "日 科 约束 进度 周 依据 考试 候选 考时 目标 掌握 完成 状态 关联 已读".split(), "未知键")
     if kind == "日":
         day(name)
         list(slots(x))
@@ -62,6 +62,13 @@ def validate(k, x):
         check(course and topic and level in "0 1 2 3 4".split() and weight in ("1","2","3")
               and 0 <= int(minutes) <= 9999 and day(tested) <= TODAY and evidence.strip(),
               "掌握值应为 级别0-4 权重1-3 剩余分钟 评估日期 依据")
+    if kind=="状态" and x:
+        d,start = name.split("/")
+        day(d)
+        minute(start)
+        if x.startswith("暂停至 "):
+            check(len(x.split())>=2,"缺少恢复时间")
+            minute(x.split()[1])
     if kind == "完成":
         d, start = name.split("/")
         check(day(d) <= TODAY and minute(start) >= 0, "不能提前完成未来日期")
@@ -166,6 +173,65 @@ def guard_schedule(s, old, delta):
                 raise ValueError(f"{c} 已确认或最早候选考试日 {limit}，该科复习须排在此前")
 
 
+def clock(n):
+    return f"{n//60:02}:{n%60:02}"
+
+
+def action(s, args, now):
+    check(len(args) in (3,4), "act YYYY-MM-DD HH:MM-HH:MM 操作 [校验码]")
+    d, times, op = args[:3]
+    check(day(d)==now.date(), "已跨日，请重新读取日程")
+    key = "日/"+d
+    blocks = list(slots(s.get(key,"")))
+    idx = next((i for i,r in enumerate(blocks) if r[2]==times),None)
+    check(idx is not None, "课表已变，请刷新")
+    a,b,_,task = blocks[idx]
+    suffix = d+"/"+times[:5]
+    status = "状态/"+suffix
+    current = s.get(status,"")
+    signature = hashlib.sha256((task+"\n"+current).encode()).hexdigest()
+    if len(args)==4:
+        check(args[3]==signature,"任务或状态已变化，请刷新")
+    check(not any(word in task for word in ("考试","不可用","自留","机动","休息","午餐","晚餐","已完成","已取消")),
+          "该时段不是可调整的学习任务")
+    n = now.hour*60+now.minute
+    check(not s.get("完成/"+suffix), "本节已完成")
+    check(not current.startswith(("已取消","已收尾","已延期")) or op=="reopen","已结束，请先重新启用")
+    stamp = clock(n)
+    if op=="cancel":
+        return {status:"已取消 "+stamp+" · "+task}
+    if op=="reopen":
+        check(n<b,"时段已过，请另排")
+        return {status:""}
+    if op=="finish":
+        check(n>=a,"尚未开始")
+        return {"完成/"+suffix:"本节结束 "+stamp+"，掌握待核实",status:"本节完成 "+stamp}
+    if op=="stop":
+        check(n>=a,"尚未开始")
+        return {status:"已收尾 "+stamp+" · 待续 "+task}
+    if op in ("start","resume"):
+        check(a<=n<b,"当前不在本节时段内")
+        check(op!="resume" or current.startswith("暂停至"),"当前未暂停")
+        check(op!="start" or not current,"已有学习状态，请核实后再调整")
+        return {status:("实际开始 " if op=="start" else "已恢复 ")+stamp}
+    if op.startswith("pause"):
+        minutes=int(op[5:])
+        check(a<=n<b and 1<=minutes<b-n,"休息将超出本节，请缩短或先收尾")
+        return {status:"暂停至 "+clock(n+minutes)+" · "+stamp+" 开始休息"}
+    if op.startswith("extend"):
+        minutes=int(op[6:])
+        check(1<=minutes<=180 and a<=n<=b+10,"请在本节期间或结束后十分钟内延长")
+        end=max(b,n)+minutes
+        check(end<1440,"跨日请另排")
+        if idx+1<len(blocks):
+            nxt=blocks[idx+1]
+            check(end<=nxt[0],f"与 {clock(nxt[0])} {nxt[3][:14]} 冲突，原安排不变")
+        blocks[idx]=(a,end,times[:6]+clock(end),task)
+        return {key:"|".join(t+" "+x for _,_,t,x in blocks),
+                status:current if current.startswith("暂停至") else "延长至 "+clock(end)+" · "+stamp+" 调整"}
+    raise ValueError("未知学习操作")
+
+
 def report(s):
     available, days, topics, risks = {}, [], [], []
     now = NOW.hour * 60 + NOW.minute
@@ -181,6 +247,13 @@ def report(s):
             done = bool(s.get("完成/" + d + "/" + times[:5]))
             left = max(0, b - max(a, now if d == str(TODAY) else 0))
             label = "已完成" if done else "待核实" if not left else "进行中" if left < b-a else "计划"
+            st = s.get("状态/"+d+"/"+times[:5],"")
+            if not done and st.startswith(("已收尾","已取消","已延期")):
+                label, left = st.split()[0], 0
+            elif not done and st.startswith("暂停至 ") and left:
+                until = minute(st.split()[1])
+                label = "暂停至 "+clock(until) if now < until else "待恢复"
+                left = min(left,max(0,b-until))
             days.append((d, times, task, label))
             if not done and left and not any(t in task for t in ("自留","考试","不可用","休息")):
                 available.setdefault(course, []).append((d, left, times))
@@ -309,7 +382,7 @@ def daily(args):
             state.update(change)
             if stamp[:10] == str(d):
                 updates.extend((stamp[11:16], author, k, v) for k,v in change.items()
-                               if k.startswith(("进度/","掌握/","考试/","候选/","考时/","目标/","约束/","关联/")))
+                               if k.startswith(("状态/","进度/","掌握/","考试/","候选/","考时/","目标/","约束/","关联/")))
 
     def clean(value):
         import re
@@ -321,6 +394,10 @@ def daily(args):
         if any(word in task for word in ("考试","自留","不可用","休息","机动")):
             rows.append(f"| {t} | {clean(task)} | 不计学习时长 |")
             continue
+        st = state.get(f"状态/{d}/{t[:5]}","")
+        if st.startswith(("已取消","已延期")):
+            rows.append(f"| {t} | {clean(task)} | {clean(st)} |")
+            continue
         minutes += b-a
         subjects[task.split()[0]] += b-a
         key = f"完成/{d}/{t[:5]}"
@@ -328,7 +405,7 @@ def daily(args):
         if evidence:
             evidence = authors[key]+" · "+evidence
         done += bool(evidence)
-        rows.append(f"| {t} | {clean(task)} | {clean(evidence) if evidence else '待核实'} |")
+        rows.append(f"| {t} | {clean(task)} | {clean(evidence) if evidence else clean(st or '待核实')} |")
     body = [f"# 学习日报 · {d}", "", f"计划学习 {minutes} 分钟 · 有完成记录 {done} 块",
             "按当日台账快照统计。计划时间不代表实际投入，待核实不代表未完成。", "",
             "## 分科计划", "", " · ".join(f"{clean(c)} {m} 分钟" for c,m in subjects.items()) or "未登记学习时段",
@@ -357,6 +434,9 @@ def main(args):
         return doctor(source)
     if args[:1] == ["daily"]:
         return daily(args[1:])
+    is_action = args[:1] == ["act"]
+    if is_action:
+        check((HOME/"study.db").is_file(), "找不到原台账")
     HOME.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(HOME/"study.db", timeout=10)
     db.execute("BEGIN IMMEDIATE")
@@ -379,6 +459,9 @@ def main(args):
             db.backup(dest)
         print(path)
         return
+    if is_action:
+        patch = action(s,args[1:],datetime.now())
+        args = [str(v)] + [value for pair in patch.items() for value in pair]
     delta = {}
     if args and args != ["brief"]:
         expected, *pairs = args
@@ -391,6 +474,13 @@ def main(args):
         delta = {k:x for k,x in delta.items() if s.get(k,"") != x}
         if not delta:
             print("内容相同，未新增记录")
+        for k,x in list(delta.items()):
+            if k.startswith("日/"):
+                new = {t[:5]:(t,task) for _,_,t,task in slots(x)}
+                for _,_,t,task in slots(s.get(k,"")):
+                    sk = "状态/"+k[2:]+"/"+t[:5]
+                    if s.get(sk) and new.get(t[:5])!=(t,task) and not (is_action and sk in patch):
+                        delta.setdefault(sk,"")
         old = s.copy()
         s.update(delta)
         guard_schedule(s,old,delta)
@@ -424,6 +514,8 @@ def main(args):
         db.commit()
     except (OSError,sqlite3.Error) as e:
         print("台账已读取或提交，看板刷新失败",e)
+    if is_action:
+        return
     for r in risks:
         print(r)
     for item in queue[:5]:
@@ -436,7 +528,7 @@ def main(args):
             continue
         if args==["brief"] and k.startswith(("依据/","周/","掌握/","完成/")):
             continue
-        if k.startswith(("进度/","掌握/","完成/")):
+        if k.startswith(("状态/","进度/","掌握/","完成/")):
             print(k,x,"· 写入",authors[k])
         else:
             print(k,x)

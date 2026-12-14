@@ -77,6 +77,44 @@ class Ledger(unittest.TestCase):
         self.assertNotIn("独立完成",yesterday.read_text(encoding="utf8"))
         self.assertIn("版本 13",self.call())
 
+    def test_actions(self):
+        import runpy
+        from datetime import datetime
+        fn=runpy.run_path(self.cmd[-1])["action"]
+        d=self.today
+        key="日/"+d
+        state={key:"15:00-17:00 A 理论|17:30-18:00 B"}
+        def act(op,t="15:40",times="15:00-17:00"):
+            state.update(fn(state,[d,times,op],datetime.fromisoformat(d+"T"+t)))
+        act("start")
+        act("pause20")
+        self.assertIn("16:00",state["状态/"+d+"/15:00"])
+        act("resume","15:55")
+        act("extend15","17:00")
+        self.assertIn("17:15",state[key])
+        with self.assertRaises(ValueError):
+            act("extend30","17:15","15:00-17:15")
+        act("stop","17:13","15:00-17:15")
+        self.assertFalse(any(k.startswith("完成/") for k in state))
+        act("reopen","17:14","15:00-17:15")
+        act("finish","17:15","15:00-17:15")
+        self.assertIn("掌握待核实",state["完成/"+d+"/15:00"])
+        with self.assertRaises(ValueError):
+            act("extend15","17:15","15:00-17:15")
+
+    def test_action_transaction(self):
+        d=self.today
+        self.call("0","日/"+d,"00:00-23:59 A 理论")
+        args=("--source","DesktopPet","act",d,"00:00-23:59")
+        self.call(*args,"finish","stale",ok=False)
+        self.call(*args,"cancel")
+        self.assertIn("已取消",self.call("brief"))
+        self.assertIn("DesktopPet",self.call("history"))
+        self.call("2","日/"+d,"00:00-23:59 B")
+        self.assertNotIn("已取消",self.call("brief"))
+        self.call(*args,"finish")
+        self.assertIn("本节结束",self.call())
+
     def test_lock(self):
         k="日/2024-01-01"
         self.call("0",k,"10:00-11:00 A","完成/2024-01-01/10:00","独立完成")
