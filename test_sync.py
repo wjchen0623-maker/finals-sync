@@ -8,6 +8,7 @@ class Ledger(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = dict(os.environ, FINALS_HOME=tmp.name)
+        self.env.pop("FINALS_SOURCE",None)
         self.cmd = [sys.executable,"-I","-X","utf8",str(Path(__file__).parent/"scripts"/"sync.py")]
         self.today = str(date.today())
 
@@ -17,7 +18,7 @@ class Ledger(unittest.TestCase):
         return r.stdout+r.stderr
 
     def test_race(self):
-        ps=[subprocess.Popen(self.cmd+["0","科/A",str(i)],env=self.env,
+        ps=[subprocess.Popen(self.cmd+["--source",("DSH","TokenWorks")[i],"0","科/A",str(i)],env=self.env,
                              stdout=subprocess.PIPE,stderr=subprocess.PIPE) for i in range(2)]
         errors=[p.communicate()[1].decode() for p in ps]
         self.assertEqual(sorted(p.returncode for p in ps),[0,1])
@@ -90,6 +91,92 @@ class Ledger(unittest.TestCase):
         self.assertNotIn("MEMORY",self.call("0","已读/A",h))
         p.write_text("b")
         self.assertIn("MEMORY",self.call("brief"))
+
+    def test_two_workspaces(self):
+        import shutil
+        paths = {}
+        for host,folder in (("DSH",".dsh"),("TokenWorks","tokenworks-desktop-harness")):
+            installed = self.root/folder/"skills"/"finals-sync"/"scripts"/"sync.py"
+            installed.parent.mkdir(parents=True)
+            shutil.copyfile(self.cmd[-1],installed)
+            work=self.root/host/"Math"
+            work.mkdir(parents=True)
+            paths[host]=(installed,work)
+        def run(host,*args):
+            script,work=paths[host]
+            return subprocess.run(self.cmd[:-1]+[str(script),*args],cwd=work,env=self.env,
+                                  capture_output=True,encoding="utf8",check=True).stdout
+        run("DSH","0","进度/数学/理论","换元")
+        self.assertIn("换元 · 写入 DSH",run("TokenWorks","brief"))
+        run("TokenWorks","1","进度/数学/练习","练习一")
+        self.assertIn("练习一 · 写入 TokenWorks",run("DSH"))
+        self.assertIn("版本 2",run("DSH","2","进度/数学/练习","练习一"))
+        self.assertIn("最近写入 TokenWorks",run("DSH","doctor"))
+        self.assertIn("TokenWorks",(self.root/"index.html").read_text(encoding="utf8"))
+        body=Path(self.call("daily","--date",self.today,"--root",str(self.root)).strip()).read_text(encoding="utf8")
+        self.assertIn("DSH · 进度/数学/理论",body)
+        self.assertEqual(body.count("TokenWorks · 进度/数学/练习"),1)
+        self.assertEqual(len(list(self.root.rglob("study.db"))),1)
+
+    def test_source_hashes(self):
+        files = {"DSH":self.root/"one","TokenWorks":self.root/"two"}
+        for p in files.values():
+            p.write_text("body")
+        (self.root/"sources.json").write_text(json.dumps({"A":{a:str(p) for a,p in files.items()}}))
+        h=next(l for l in self.call().splitlines() if "MEMORY" in l).split()[-1]
+        self.call("0","已读/A/DSH",h,"已读/A/TokenWorks",h)
+        files["TokenWorks"].write_text("new")
+        output=self.call()
+        self.assertIn("A/TokenWorks",output)
+        self.assertNotIn("A/DSH",output)
+        self.call("1","已读/A/TokenWorks","wrong","进度/A","bad",ok=False)
+        self.assertNotIn("bad",self.call())
+        files["DSH"].unlink()
+        self.assertIn("不可读",self.call())
+
+    def test_mixed_memory(self):
+        old, new = self.root/"old", self.root/"new"
+        old.write_text("old")
+        new.write_text("new")
+        (self.root/"courses.json").write_text(json.dumps({"A": str(old)}))
+        h=next(l for l in self.call().splitlines() if "MEMORY" in l).split()[-1]
+        self.call("0","已读/A",h)
+        (self.root/"sources.json").write_text(json.dumps({"A":{"DSH":str(old),"TokenWorks":str(new)}}))
+        notices=[l for l in self.call().splitlines() if "MEMORY" in l]
+        self.assertEqual(len(notices),1)
+        self.assertIn("A/TokenWorks",notices[0])
+
+    def test_source_priority(self):
+        self.env["FINALS_SOURCE"]="Codex"
+        self.assertIn("当前平台 DSH",self.call("--source","DSH","0","科/A","test"))
+        self.assertIn("当前平台 Codex",self.call("brief"))
+        self.assertIn("DSH 1",self.call("history"))
+        self.env["FINALS_HOME"]="relative"
+        self.assertIn("绝对路径",self.call("brief",ok=False))
+
+    def test_legacy(self):
+        import sqlite3
+        self.call("doctor",ok=False)
+        self.assertFalse((self.root/"study.db").exists())
+        db=sqlite3.connect(self.root/"study.db")
+        db.execute("CREATE TABLE log(v INTEGER PRIMARY KEY, stamp TEXT, changes TEXT)")
+        db.execute("INSERT INTO log VALUES(1,?,?)",(self.today+"T00:00",json.dumps({"进度/A":"old"})))
+        db.commit()
+        db.close()
+        body=Path(self.call("daily","--root",str(self.root),"--date",self.today).strip()).read_text(encoding="utf8")
+        self.assertIn("未标注",body)
+        self.call("--source","词元工坊","1","进度/B","new")
+        out=self.call("history")
+        self.assertIn("未标注 1",out)
+        self.assertIn("TokenWorks 2",out)
+
+    def test_shared_completion(self):
+        self.call("--source","DSH","0","日/"+self.today,"00:00-01:00 A","完成/"+self.today+"/00:00","done")
+        self.call("--source","TokenWorks","1","完成/"+self.today+"/00:00","done","进度/A","done")
+        body=Path(self.call("daily","--root",str(self.root),"--date",self.today).strip()).read_text(encoding="utf8")
+        self.assertIn("有完成记录 1 块",body)
+        self.assertIn("DSH · done",body)
+        self.assertIn("TokenWorks · 进度/A",body)
 
 if __name__=="__main__":
     unittest.main()

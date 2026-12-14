@@ -1,14 +1,41 @@
 # Finals Sync · 跨会话复习统筹
 
-让多个课程会话共用一张本地日程。适用于 DeepSeek Harness 和 Codex。只需 Python 3.10+，不需要服务器或 API 密钥。
+让多个课程会话共用一张本地日程。可供 DeepSeek Harness、词元工坊（TokenWorks）和 Codex 共用。只需 Python 3.10+，不需要服务器或 API 密钥。
 
 ## 安装
 
-把 SKILL.md、agents 和 scripts 复制到 ~/.dsh/skills/finals-sync 或 ~/.codex/skills/finals-sync。两边安装时使用同一版本。Windows 示例使用 Python 3.14，其他环境把技能命令换成本机 Python 3 路径。可以在用户级 AGENTS.md 中加入以下规则。
+把 SKILL.md、agents 和 scripts 复制到 ~/.dsh/skills/finals-sync 或 ~/.codex/skills/finals-sync。词元工坊用户可把同样的文件放入其技能目录，Windows 常见位置为 %APPDATA%/tokenworks-desktop-harness/skills/finals-sync，以本机实际目录为准。各端使用同一版本。Windows 示例使用 Python 3，其他环境把技能命令换成本机 Python 3 路径。可以在用户级 AGENTS.md 中加入以下规则。
 
 > 涉及本人复习进度、排课、继续学习或错题反馈时主动加载 finals-sync。先读共享台账，核实后写入变更。用户要求不记录时遵从。
 
 首次使用告诉助手各科考试日期、可用时间和已有计划。之后直接说“我今天只剩 90 分钟”或“这题提示后做出来了”。没有可靠证据的科目显示未知。
+
+## 多平台接续同一门课
+
+同一台电脑上，各助手可以使用各自的工作目录，只需能读写同一个本地台账。技能不会监听聊天、上传教材或同步未登记的消息。以下为虚构示例。
+
+1. 新用户先在一个平台运行一次无参数命令初始化。已有台账先用原版本执行 backup。接入另一平台前，在两端分别运行下列只读检查。数据库路径应相同，无并发写入时版本应一致。检查失败请核对路径和权限，避免创建空库。
+2. 如需检测各工作区笔记变化，在台账目录放置下方 sources.json。沿用旧 courses.json 时只需为新增文件配置来源，原有文件和已读标记继续有效。
+3. 在两个会话中分别登记不同学习模块，另一端执行 brief 读取。只对发生变化的键标注写入平台。版本冲突须重读合并。同一时段使用同一个完成键，两端重复提交相同内容不会新增版本。不同措辞或不同题名需要助手核对。
+
+~~~powershell
+# 各自在本端技能目录运行，任意工作区可替换为脚本绝对路径
+py -3 -I -X utf8 scripts/sync.py doctor
+py -3 -I -X utf8 scripts/sync.py brief
+~~~
+
+~~~json
+{
+  "数学": {
+    "DSH": "D:/Study/Theory/MEMORY.md",
+    "TokenWorks": "D:/Exercises/Math/MEMORY.md"
+  }
+}
+~~~
+
+每个来源单独核对变化和已读摘要，文件不可读时保留提醒。配置中的路径必须是绝对路径。同科重复路径只检查第一处。这里的平台名用于标识资料，实际写入者按命令参数 --source、进程环境变量 FINALS_SOURCE、技能安装路径的顺序识别。非标准目录可用 scripts/sync.py --source TokenWorks brief。来源仅供追溯，不认证身份。旧记录或无法识别的来源显示“未标注”。
+
+在 history、看板断点和日报里查看来源。共享日报只需安排一个生成任务。脚本自动识别已登记的台账记录，综合分析时还要让助手核对两份配置对应的课程资料。数据库使用附加表记录来源，保留旧 log 结构，首次普通运行自动创建。doctor 和 daily 只读数据库。测试覆盖模拟安装目录和独立进程，实际宿主的触发与权限取决于本机配置。
 
 ## 本地数据
 

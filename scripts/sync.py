@@ -67,14 +67,74 @@ def validate(k, x):
         check(day(d) <= TODAY and minute(start) >= 0, "不能提前完成未来日期")
 
 
-def memory():
-    config = HOME / "courses.json"
-    if config.exists():
-        for course, path in json.loads(config.read_text(encoding="utf-8-sig")).items():
-            try:
-                yield course, hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
-            except OSError:
-                yield course, "不可读"
+def platform_name(value):
+    check(isinstance(value, str) and 0 < len(value) <= 40 and
+          all(ch.isalnum() or ch in "_-" for ch in value), "平台名仅支持文字、数字、下划线和短横线")
+    return {"dsh":"DSH", "tokenworks":"TokenWorks", "词元工坊":"TokenWorks",
+            "codex":"Codex"}.get(value.casefold(), value)
+
+
+def source_name():
+    if os.getenv("FINALS_SOURCE"):
+        return platform_name(os.environ["FINALS_SOURCE"])
+    # Infer only from the installed script location, never the course folder.
+    names = {".dsh":"DSH", ".codex":"Codex", "tokenworks-desktop-harness":"TokenWorks"}
+    parent = Path(__file__).resolve().parents[1].parent
+    if parent.name.casefold() == "skills":
+        return names.get(parent.parent.name.casefold(), "未标注")
+    return "未标注"
+
+
+def memories():
+    seen = set()
+    registered = set()
+    for filename in ("courses.json", "sources.json"):
+        config = HOME / filename
+        if not config.exists():
+            continue
+        mapping = json.loads(config.read_text(encoding="utf-8-sig"))
+        check(isinstance(mapping, dict), f"{filename} 须为对象")
+        for course, paths in mapping.items():
+            check(course.strip() and "/" not in course, "课程简称不能为空或含斜线")
+            if filename == "courses.json":
+                paths = {"": paths}
+            check(isinstance(paths,dict) and paths, "sources.json 每科需要平台到路径的映射")
+            for name, raw in paths.items():
+                label = course if filename == "courses.json" else course+"/"+platform_name(name)
+                check(isinstance(raw,str) and Path(raw).expanduser().is_absolute(),
+                      f"{label} 需要绝对路径")
+                path = Path(raw).expanduser()
+                check(label not in seen, f"重复来源 {label}")
+                seen.add(label)
+                identity = (course, path)
+                if identity in registered:
+                    continue
+                registered.add(identity)
+                try:
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+                except OSError:
+                    digest = "不可读"
+                yield label, digest
+
+
+def origins(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='origins'").fetchone():
+        return {}
+    return dict(db.execute("SELECT v,source FROM origins"))
+
+
+def doctor(source):
+    from contextlib import closing
+    path = (HOME/"study.db").resolve()
+    print("来源", source, "台账", path)
+    check(path.is_file(), "未找到共享台账，先核对 FINALS_HOME")
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        row = db.execute("SELECT v,stamp FROM log ORDER BY v DESC LIMIT 1").fetchone()
+        print("最新版本", *(row or [0]), "最近写入", origins(db).get(row[0],"未标注") if row else "无")
+    for label,digest in memories():
+        print(label,digest)
+    print("只读检查完成，未测试写权限")
 
 
 def cutoff(s, c):
@@ -175,7 +235,7 @@ def report(s):
     return days, queue, risks
 
 
-def board(s, version, days, queue, risks):
+def board(s, version, days, queue, risks, authors):
     def table(head, rows):
         return ("<div><table><tr>" + "".join(f"<th>{h}</th>" for h in head.split()) + "</tr>" +
                 "".join("<tr>"+"".join(f"<td>{escape(str(x))}</td>" for x in row)+"</tr>" for row in rows)
@@ -208,7 +268,7 @@ p{color:#915513}summary{cursor:pointer;margin:22px 0}</style><body>"""
         overview.append((c, s.get("考试/"+c) or "待确认",s.get("目标/"+c) or "—",
                          f"{total//60}h {total%60}m",f"{passed} / {len(items)}" if items else "未知"))
     page += "<h2>各科概览</h2>"+table("课程 考试 目标日 7天排课含当前整块 独立通过/已评估",overview)
-    page += "<h2>断点与期限</h2>"+table("项目 记录",[(k,x) for k,x in sorted(s.items()) if x and k.startswith(("进度/","关联/","考试/","候选/","考时/","目标/"))])
+    page += "<h2>断点与期限</h2>"+table("项目 记录 最后写入",[(k,x,authors.get(k,"未标注")) for k,x in sorted(s.items()) if x and k.startswith(("进度/","关联/","考试/","候选/","考时/","目标/"))])
     page += "<details><summary>展开后续日程</summary>"+table("日期 时段 内容 状态",days[len(today):])+"</details>本地快照 · 每次同步后重新打开或刷新页面</body></html>"
     tmp = HOME / f"board-{os.getpid()}.tmp"
     tmp.write_text(page,encoding="utf-8")
@@ -237,13 +297,18 @@ def daily(args):
     check(source.is_file(), "未找到台账，请先运行 sync.py 并登记计划")
     state, updates = {}, []
     with closing(sqlite3.connect(source.as_uri()+"?mode=ro", uri=True)) as db:
-        for stamp, payload in db.execute(
-                "SELECT stamp,changes FROM log WHERE stamp < ? ORDER BY v",
+        db.execute("BEGIN")
+        labels = origins(db)
+        authors = {}
+        for version, stamp, payload in db.execute(
+                "SELECT v,stamp,changes FROM log WHERE stamp < ? ORDER BY v",
                 (str(d + timedelta(days=1)),)):
             change = json.loads(payload)
+            author = labels.get(version, "未标注")
+            authors.update(dict.fromkeys(change, author))
             state.update(change)
             if stamp[:10] == str(d):
-                updates.extend((stamp[11:16], k, v) for k,v in change.items()
+                updates.extend((stamp[11:16], author, k, v) for k,v in change.items()
                                if k.startswith(("进度/","掌握/","考试/","候选/","考时/","目标/","约束/","关联/")))
 
     def clean(value):
@@ -258,7 +323,10 @@ def daily(args):
             continue
         minutes += b-a
         subjects[task.split()[0]] += b-a
-        evidence = state.get(f"完成/{d}/{t[:5]}")
+        key = f"完成/{d}/{t[:5]}"
+        evidence = state.get(key)
+        if evidence:
+            evidence = authors[key]+" · "+evidence
         done += bool(evidence)
         rows.append(f"| {t} | {clean(task)} | {clean(evidence) if evidence else '待核实'} |")
     body = [f"# 学习日报 · {d}", "", f"计划学习 {minutes} 分钟 · 有完成记录 {done} 块",
@@ -266,7 +334,7 @@ def daily(args):
             "## 分科计划", "", " · ".join(f"{clean(c)} {m} 分钟" for c,m in subjects.items()) or "未登记学习时段",
             "", "## 日程与完成依据", "", "| 时段 | 安排 | 记录 |", "| --- | --- | --- |",
             *(rows or ["| — | 暂无日程 | — |"]), "", "## 当日进度与约束变更", ""]
-    body.extend([f"- {time} · {clean(k)} · {clean(x) or '已清除'}" for time,k,x in updates] or ["暂无相关变更。"])
+    body.extend([f"- {time} · {clean(author)} · {clean(k)} · {clean(x) or '已清除'}" for time,author,k,x in updates] or ["暂无相关变更。"])
     body.extend(["", "## 次日已有安排", ""])
     body.extend([f"- {t} {clean(task)}" for _,_,t,task in slots(state.get(f"日/{d+timedelta(days=1)}",""))]
                 or ["尚未排课。"])
@@ -278,18 +346,31 @@ def daily(args):
 
 
 def main(args):
+    if args[:1] == ["--source"]:
+        check(len(args)>=2, "缺少平台名")
+        source = platform_name(args[1])
+        args = args[2:]
+    else:
+        source = source_name()
+    check(HOME.is_absolute(), "FINALS_HOME 必须为绝对路径，避免各工作区创建独立台账")
+    if args == ["doctor"]:
+        return doctor(source)
     if args[:1] == ["daily"]:
         return daily(args[1:])
     HOME.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(HOME/"study.db", timeout=10)
     db.execute("BEGIN IMMEDIATE")
     db.execute("CREATE TABLE IF NOT EXISTS log(v INTEGER PRIMARY KEY, stamp TEXT, changes TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS origins(v INTEGER PRIMARY KEY REFERENCES log(v), source TEXT NOT NULL)")
+    labels, authors = origins(db), {}
     s, v = {}, 0
     for v, _, payload in db.execute("SELECT * FROM log ORDER BY v"):
-        s.update(json.loads(payload))
+        change = json.loads(payload)
+        authors.update(dict.fromkeys(change, labels.get(v,"未标注")))
+        s.update(change)
     if args == ["history"]:
         for row in db.execute("SELECT * FROM log ORDER BY v DESC LIMIT 10"):
-            print(*row)
+            print(labels.get(row[0],"未标注"), *row)
         return
     if args == ["backup"]:
         db.commit()
@@ -307,6 +388,9 @@ def main(args):
         check(len(delta)*2==len(pairs), "重复键")
         for k,x in delta.items():
             validate(k,x)
+        delta = {k:x for k,x in delta.items() if s.get(k,"") != x}
+        if not delta:
+            print("内容相同，未新增记录")
         old = s.copy()
         s.update(delta)
         guard_schedule(s,old,delta)
@@ -319,18 +403,24 @@ def main(args):
                 check(lookup(s) and (not old.get(k) or lookup(old)==lookup(s)), "已完成时段不可移动或替换")
                 check(d < str(TODAY) or start <= NOW.strftime("%H:%M"), "不能提前完成")
     days, queue, risks = report(s)
-    for c,h in memory():
+    hashes = dict(memories())
+    for k,x in delta.items():
+        if k.startswith("已读/") and x:
+            check(x != "不可读" and hashes.get(k[3:]) == x, "记忆已变化或不可读，重新核对后再提交")
+    for c,h in hashes.items():
         if h=="不可读" or s.get("已读/"+c)!=h:
             risks.append(f"核对 MEMORY.md · {c} · {h}")
     if delta:
         v += 1
         db.execute("INSERT INTO log VALUES(?,?,?)",(v,NOW.isoformat(timespec="seconds"),json.dumps(delta,ensure_ascii=False)))
+        db.execute("INSERT INTO origins VALUES(?,?)", (v,source))
+        authors.update(dict.fromkeys(delta,source))
     db.commit()
-    print("版本",v,NOW.isoformat(timespec="minutes"))
+    print("版本",v,NOW.isoformat(timespec="minutes"),"当前平台",source)
     try:
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT max(v) FROM log").fetchone()[0] in (None,v):
-            board(s,v,days,queue,risks)
+            board(s,v,days,queue,risks,authors)
         db.commit()
     except (OSError,sqlite3.Error) as e:
         print("台账已读取或提交，看板刷新失败",e)
@@ -346,7 +436,10 @@ def main(args):
             continue
         if args==["brief"] and k.startswith(("依据/","周/","掌握/","完成/")):
             continue
-        print(k,x)
+        if k.startswith(("进度/","掌握/","完成/")):
+            print(k,x,"· 写入",authors[k])
+        else:
+            print(k,x)
     for d,t,task,label in days:
         if d==str(TODAY):
             print(label,t,task)
