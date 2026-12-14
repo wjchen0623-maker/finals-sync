@@ -56,6 +56,26 @@ class Ledger(unittest.TestCase):
         self.call("1","日/"+f,"10:00-11:00 A",ok=False)
         self.call("1","考试/A",f,"日/"+e,"10:00-11:00 A")
 
+    def test_daily(self):
+        self.call("0","日/"+self.today,"00:00-01:00 A 合练|01:00-02:00 机动",
+                  "完成/"+self.today+"/00:00","独立完成","进度/A","<script>")
+        for i in range(1,13):
+            self.call(str(i),"进度/A",str(i))
+        args=("daily","--root",str(self.root),"--date",self.today)
+        path=Path(self.call(*args).strip())
+        body=path.read_text(encoding="utf8")
+        self.assertIn("计划学习 60 分钟",body)
+        self.assertIn("独立完成",body)
+        self.assertNotIn("<script>",body)
+        self.assertEqual(body.count("进度/A"),13)
+        path.write_text("notes",encoding="utf8")
+        self.call(*args)
+        self.assertEqual(path.read_text(encoding="utf8"),"notes")
+        yesterday=Path(self.call("daily","--root",str(self.root)).strip())
+        self.assertEqual(yesterday.name,f"学习日报-{date.today()-timedelta(days=1)}.md")
+        self.assertNotIn("独立完成",yesterday.read_text(encoding="utf8"))
+        self.assertIn("版本 13",self.call())
+
     def test_lock(self):
         k="日/2024-01-01"
         self.call("0",k,"10:00-11:00 A","完成/2024-01-01/10:00","独立完成")

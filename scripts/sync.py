@@ -215,7 +215,71 @@ p{color:#915513}summary{cursor:pointer;margin:22px 0}</style><body>"""
     tmp.replace(HOME / "index.html")
 
 
+def daily(args):
+    import argparse
+    from contextlib import closing
+    from collections import Counter
+
+    parser = argparse.ArgumentParser(description="按台账所在地的本地自然日生成学习日报")
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--date", type=day, default=TODAY - timedelta(days=1))
+    options = parser.parse_args(args)
+    root = options.root.expanduser().resolve()
+    check(root.is_dir(), "请指定已存在的学习工作区")
+    d = options.date
+    check(d <= TODAY, "无法复盘未来日期")
+    path = root / f"学习日报-{d}.md"
+    if path.exists():
+        check(path.is_file() and not path.is_symlink(), "报告路径异常")
+        print("已存在，保留原文件", path)
+        return
+    source = (HOME / "study.db").resolve()
+    check(source.is_file(), "未找到台账，请先运行 sync.py 并登记计划")
+    state, updates = {}, []
+    with closing(sqlite3.connect(source.as_uri()+"?mode=ro", uri=True)) as db:
+        for stamp, payload in db.execute(
+                "SELECT stamp,changes FROM log WHERE stamp < ? ORDER BY v",
+                (str(d + timedelta(days=1)),)):
+            change = json.loads(payload)
+            state.update(change)
+            if stamp[:10] == str(d):
+                updates.extend((stamp[11:16], k, v) for k,v in change.items()
+                               if k.startswith(("进度/","掌握/","考试/","候选/","考时/","目标/","约束/","关联/")))
+
+    def clean(value):
+        import re
+        return re.sub(r"([\\|*_`\[\]~])", r"\\\1", escape(" ".join(value.split())))
+
+    rows, minutes, done = [], 0, 0
+    subjects = Counter()
+    for a,b,t,task in slots(state.get(f"日/{d}", "")):
+        if any(word in task for word in ("考试","自留","不可用","休息","机动")):
+            rows.append(f"| {t} | {clean(task)} | 不计学习时长 |")
+            continue
+        minutes += b-a
+        subjects[task.split()[0]] += b-a
+        evidence = state.get(f"完成/{d}/{t[:5]}")
+        done += bool(evidence)
+        rows.append(f"| {t} | {clean(task)} | {clean(evidence) if evidence else '待核实'} |")
+    body = [f"# 学习日报 · {d}", "", f"计划学习 {minutes} 分钟 · 有完成记录 {done} 块",
+            "按当日台账快照统计。计划时间不代表实际投入，待核实不代表未完成。", "",
+            "## 分科计划", "", " · ".join(f"{clean(c)} {m} 分钟" for c,m in subjects.items()) or "未登记学习时段",
+            "", "## 日程与完成依据", "", "| 时段 | 安排 | 记录 |", "| --- | --- | --- |",
+            *(rows or ["| — | 暂无日程 | — |"]), "", "## 当日进度与约束变更", ""]
+    body.extend([f"- {time} · {clean(k)} · {clean(x) or '已清除'}" for time,k,x in updates] or ["暂无相关变更。"])
+    body.extend(["", "## 次日已有安排", ""])
+    body.extend([f"- {t} {clean(task)}" for _,_,t,task in slots(state.get(f"日/{d+timedelta(days=1)}",""))]
+                or ["尚未排课。"])
+    with path.open("x", encoding="utf-8") as out:
+        out.write("\n".join(body)+"\n")
+    print(path)
+
+
+
+
 def main(args):
+    if args[:1] == ["daily"]:
+        return daily(args[1:])
     HOME.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(HOME/"study.db", timeout=10)
     db.execute("BEGIN IMMEDIATE")
