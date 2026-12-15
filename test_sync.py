@@ -17,6 +17,34 @@ class Ledger(unittest.TestCase):
         self.assertEqual(r.returncode==0,ok,r.stderr)
         return r.stdout+r.stderr
 
+    def test_plan_documents(self):
+        folder = self.root/"A"/"备课"/self.today
+        folder.mkdir(parents=True)
+        (folder/"练习.md").touch()
+        (self.root/"courses.json").write_text(json.dumps({"A":str(self.root/"A"/"MEMORY.md")}))
+        cfg = {"root":str(self.root),"details":{self.today:{"A 学习":"章节一"}}}
+        (self.root/"plan.json").write_text(json.dumps(cfg))
+        key = "日/"+self.today
+        self.call("0",key,"09:00-10:00 A 学习")
+        full, current = [self.root/name for name in ("期末复习总计划.md","今日学习计划.md")]
+        self.assertIn("章节一",full.read_text(encoding="utf8"))
+        self.assertIn("[练习]",current.read_text(encoding="utf8"))
+        with full.open("a",encoding="utf8") as f:
+            f.write("个人笔记")
+        self.call("1",key,"13:00-14:00 A 学习")
+        self.assertIn("章节一",current.read_text(encoding="utf8"))
+        self.call("2",key,"13:00-14:00 B 复习")
+        for p in (full,current):
+            txt = p.read_text(encoding="utf8")
+            self.assertIn("13:00-14:00",txt)
+            self.assertNotIn("章节一",txt)
+            self.assertNotIn("[练习]",txt)
+        self.assertTrue(full.read_text(encoding="utf8").endswith("个人笔记"))
+        full.write_text("手写计划",encoding="utf8")
+        self.assertIn("计划文档刷新失败",self.call("3",key,""))
+        self.assertEqual(full.read_text(encoding="utf8"),"手写计划")
+        self.assertIn("版本 4",self.call("brief"))
+
     def test_race(self):
         ps=[subprocess.Popen(self.cmd+["--source",("DSH","TokenWorks")[i],"0","科/A",str(i)],env=self.env,
                              stdout=subprocess.PIPE,stderr=subprocess.PIPE) for i in range(2)]

@@ -422,6 +422,108 @@ def daily(args):
 
 
 
+def plans(state, version):
+    """Publish opt-in local views while the version check holds the DB lock."""
+    import tempfile
+    from urllib.parse import quote
+    config = HOME / "plan.json"
+    if not config.is_file():
+        return
+    cfg = json.loads(config.read_text(encoding="utf-8-sig"))
+    root = Path(cfg["root"]).expanduser()
+    check(root.is_absolute() and root.is_dir(), "请核对 plan.json 的绝对根目录")
+    today = str(TODAY)
+    full, current = root/"期末复习总计划.md", root/"今日学习计划.md"
+    begin, end = "<!-- finals-sync:plan -->", "<!-- /finals-sync:plan -->"
+
+    def link(title, p):
+        return f"[{title}]({quote(p.as_posix(),safe='/:')})"
+
+    def cell(value):
+        return " ".join(value.splitlines()).replace("|", "｜").replace("<", "&lt;")
+
+    def publish(path, lines):
+        old = ""
+        check(not path.is_symlink(), f"拒绝写入符号链接 {path}")
+        if path.exists():
+            old = path.read_text(encoding="utf-8")
+            check(old.count(begin)==old.count(end)==1 and old.index(begin)<old.index(end),
+                  f"保留非托管文档 {path}，请先核对文件")
+        body = begin+"\n"+"\n".join(lines)+"\n"+end
+        data = old.split(begin)[0]+body+old.split(end)[1] if old else body+"\n"
+        if data == old:
+            return
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=root, delete=False) as f:
+                tmp = Path(f.name)
+                f.write(data)
+            tmp.replace(path)
+        finally:
+            if tmp:
+                tmp.unlink(missing_ok=True)
+
+    courses = json.loads((HOME/"courses.json").read_text(encoding="utf-8-sig")) if (HOME/"courses.json").is_file() else {}
+    routes = {c: Path(p) for c,p in cfg.get("routes",{}).items() if Path(p).is_file()}
+    dates = sorted(k[2:] for k,x in state.items() if k.startswith("日/") and x)
+    header = f"台账 v{version} · {today} · 以共享日表为准。自动区域外可写笔记。"
+    overview = ["# 期末复习总计划", "", link("今日学习计划", current)+" · "+header, ""]
+    if routes:
+        overview += ["各科路线　"+"　".join(link(c,p) for c,p in routes.items()), ""]
+    for k,x in sorted(state.items()):
+        kind,_,c = k.partition("/")
+        if not x or kind not in ("考试","候选") or (kind=="候选" and state.get("考试/"+c)):
+            continue
+        target = state.get("目标/"+c)
+        overview.append(f"- **{cell(c)}**　{kind} {cell(x)} {cell(state.get('考时/'+c,''))}" +
+                        (f" · 复习目标 {target}" if target else ""))
+    if cfg.get("note"):
+        overview += ["",cell(cfg["note"])]
+    overview += ["", "时间与状态取自台账。细目按日期和任务匹配，调换课程后不沿用原时段的内容。", ""]
+
+    def section(d):
+        title = f"{d}　周{'一二三四五六日'[day(d).weekday()]}"
+        nav = root/f"{d}-学习导航.md"
+        out = ["## "+title+("　"+link("学习导航",nav) if nav.is_file() else ""), ""]
+        if not state.get("日/"+d):
+            return out+["暂无已登记时段。",""]
+        out += ["| 时间 | 科目 | 学习内容与验收 | 资料 | 状态 |","|---|---|---|---|---|"]
+        for _,_,t,task in slots(state["日/"+d]):
+            c,_,topic = task.partition(" ")
+            key = d+"/"+t[:5]
+            status = state.get("状态/"+key) or state.get("完成/"+key) or ""
+            if not status:
+                status = next((w for w in ("缺席未做","已取消","已完成","已延期","自留","机动","考试") if w in task),
+                              "待核实" if d<today else "已排")
+            extra = cfg.get("details",{}).get(d,{}).get(task,"")
+            desc = topic or ("应试" if c.endswith("考试") else "按原安排")
+            if extra:
+                desc = (topic+" · " if topic and topic not in ("阶段学习","推导做题") else "")+extra
+            if state.get("考试/"+c) and d>state["考试/"+c]:
+                desc, status = "考后旧安排，待复核用途", "待复核 · "+status
+            refs = []
+            if c in routes:
+                refs.append(link("路线",routes[c]))
+            if c in courses:
+                folder = Path(courses[c]).parent/"备课"/d
+                for name in ("讲义","练习","答案","讲评补页"):
+                    file = folder/(name+".md")
+                    if file.is_file():
+                        refs.append(link(name,file))
+                        if d==today:
+                            print("本日资料",c,name,file)
+            out.append("| "+" | ".join(map(cell,[t,c,desc," · ".join(refs) or "—",status]))+" |")
+        return out+[""]
+
+    now = section(today)
+    for d in dates:
+        overview.extend(now if d==today else section(d))
+    publish(full,overview)
+    publish(current,["# 今日学习计划", "", link("期末复习总计划",full)+" · "+header,""]+now)
+    print("今日学习计划",current)
+    print("期末复习总计划",full)
+
+
 def main(args):
     if args[:1] == ["--source"]:
         check(len(args)>=2, "缺少平台名")
@@ -510,6 +612,10 @@ def main(args):
     try:
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT max(v) FROM log").fetchone()[0] in (None,v):
+            try:
+                plans(s,v)
+            except (ValueError,OSError,KeyError,TypeError,AttributeError) as e:
+                print("计划文档刷新失败，台账已读取或提交",e)
             board(s,v,days,queue,risks,authors)
         db.commit()
     except (OSError,sqlite3.Error) as e:
