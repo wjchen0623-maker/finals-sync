@@ -2,9 +2,15 @@
 
 让多个课程会话共用一张本地日程。可供 DeepSeek Harness、词元工坊（TokenWorks）和 Codex 共用。只需 Python 3.10+，不需要服务器或 API 密钥。
 
+## 本节节奏 · 可选离线网页
+
+试试告诉助手“把今天这节课拆成几个步骤，列出每步时间、练习和课件页码，给我一个可以随时打开的本节节奏链接”。准备好日程和[分段配置](RHYTHM.md)后，执行 brief 即可在今日计划或看板中进入。页面能按本机时间高亮步骤、切换课程、直达原件，并可选展开本地讲义和答案。时段平移后重新运行 brief，步骤时间会跟着更新。没有配置时继续使用普通计划。
+
+所有内容在本机生成。网页可能包含私人路径和答案，请勿把生成的网页、台账或学习目录提交到公开仓库。安装本项目不会配置个人定时器、桌面提醒、口试或跨助手消息。
+
 ## 安装
 
-把 SKILL.md、agents 和 scripts 复制到 ~/.dsh/skills/finals-sync 或 ~/.codex/skills/finals-sync。词元工坊用户可把同样的文件放入其技能目录，Windows 常见位置为 %APPDATA%/tokenworks-desktop-harness/skills/finals-sync，以本机实际目录为准。各端使用同一版本。Windows 示例使用 Python 3，其他环境把技能命令换成本机 Python 3 路径。可以在用户级 AGENTS.md 中加入以下规则。
+把 SKILL.md、RHYTHM.md、agents 和 scripts 复制到 ~/.dsh/skills/finals-sync 或 ~/.codex/skills/finals-sync。词元工坊用户可把同样的文件放入其技能目录，Windows 常见位置为 %APPDATA%/tokenworks-desktop-harness/skills/finals-sync，以本机实际目录为准。各端使用同一版本。Windows 示例使用 Python 3，其他环境把技能命令换成本机 Python 3 路径。可以在用户级 AGENTS.md 中加入以下规则。
 
 > 涉及本人复习进度、排课、继续学习或错题反馈时主动加载 finals-sync。先读共享台账，核实后写入变更。用户要求不记录时遵从。
 

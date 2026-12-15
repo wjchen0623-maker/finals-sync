@@ -17,6 +17,55 @@ class Ledger(unittest.TestCase):
         self.assertEqual(r.returncode==0,ok,r.stderr)
         return r.stdout+r.stderr
 
+    def test_pace_moves_and_invalidates(self):
+        root = self.root
+        folder = root/"A"/"备课"/self.today
+        folder.mkdir(parents=True)
+        for title in ("讲义","练习","答案","讲评补页"):
+            (folder/(title+".md")).write_text("<script>example()</script>",encoding="utf8")
+        (root/"courses.json").write_text(json.dumps({"A":str(root/"A"/"MEMORY.md")}))
+        (root/"a.pdf").touch()
+        item={"embed":True,"title":"例题","goal":"核对","steps":[[20,"读图","画箭头",[["图","a.pdf",2]]],[5,"休息","放松",[]]]}
+        (root/"plan.json").write_text(json.dumps({"root":str(root),"rhythm":{self.today:{"A 读图":item}}}))
+        key="日/"+self.today
+        path=root/(self.today+"-本节节奏.html")
+        self.call("0",key,"11:00-11:25 A 读图")
+        self.assertIn("#s1100",(root/"今日学习计划.md").read_text(encoding="utf8"))
+        self.assertIn("a.pdf#page=2",path.read_text(encoding="utf8"))
+        self.assertNotIn("<script>example()",path.read_text(encoding="utf8"))
+        self.assertIn("&lt;script&gt;example()",path.read_text(encoding="utf8"))
+        self.call("1",key,"12:00-12:25 A 读图")
+        self.assertIn("12:20–12:25",path.read_text(encoding="utf8"))
+        self.assertIn("节奏待补",self.call("2",key,"12:00-12:15 A 读图"))
+        self.assertNotIn('id="s1200"',path.read_text(encoding="utf8"))
+        self.call("3",key,"12:00-12:25 A 改题")
+        self.assertNotIn("#s1200",(root/"今日学习计划.md").read_text(encoding="utf8"))
+
+
+    def test_pace_is_optional_and_private(self):
+        cfg = {"root":str(self.root)}
+        path = self.root/"plan.json"
+        path.write_text(json.dumps(cfg))
+        key="日/"+self.today
+        self.call("0",key,"09:00-09:10 A 阅读")
+        page=self.root/(self.today+"-本节节奏.html")
+        self.assertFalse(page.exists())
+        (self.root/"text.pdf").touch()
+        (self.root/"katex.min.js").touch()
+        item={"title":"主题","goal":"练习","steps":[[10,"阅读","总结",[["参考","text.pdf",1]]]]}
+        cfg["rhythm"]={self.today:{"A 阅读":item}}
+        path.write_text(json.dumps(cfg))
+        self.call("brief")
+        self.assertNotIn("katex.min.js",page.read_text(encoding="utf8"))
+        self.assertIn('id="s0900"',page.read_text(encoding="utf8"))
+        item["steps"][0][-1][0][1]="../outside.pdf"
+        path.write_text(json.dumps(cfg))
+        self.assertIn("节奏待补",self.call("brief"))
+        self.assertNotIn('id="s0900"',page.read_text(encoding="utf8"))
+        page.write_text("personal notes",encoding="utf8")
+        self.call("brief")
+        self.assertEqual(page.read_text(encoding="utf8"), "personal notes")
+
     def test_plan_documents(self):
         folder = self.root/"A"/"备课"/self.today
         folder.mkdir(parents=True)

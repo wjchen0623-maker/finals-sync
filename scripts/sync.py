@@ -308,7 +308,7 @@ def report(s):
     return days, queue, risks
 
 
-def board(s, version, days, queue, risks, authors):
+def board(s, version, days, queue, risks, authors, pace_path=None):
     def table(head, rows):
         return ("<div><table><tr>" + "".join(f"<th>{h}</th>" for h in head.split()) + "</tr>" +
                 "".join("<tr>"+"".join(f"<td>{escape(str(x))}</td>" for x in row)+"</tr>" for row in rows)
@@ -328,6 +328,8 @@ p{color:#915513}summary{cursor:pointer;margin:22px 0}</style><body>"""
     page += f"<header>FINALS / {NOW:%Y.%m.%d · %H:%M} · v{version}</header><h1>复习总览</h1><section>"
     page += "".join(f"<article>{k}<b>{x}</b></article>" for k,x in counts)+"</section>"
     page += "".join(f"<p>{escape(x)}</p>" for x in risks)
+    if pace_path:
+        page += f'<p><a style="color:#076c61;font-weight:bold" href="{escape(pace_path.as_uri())}">打开今日各节节奏与随堂资料 ↗</a></p>'
     page += "<h2>今天</h2>"+(table("日期 时段 内容 状态",today) if today else "今天暂无安排")
     page += "<h2>优先队列</h2>"+(table("优先分 课程 知识点 掌握 复测 剩余分钟 依据",queue) if queue else "尚无评估证据，掌握度未知")
     courses = sorted({k.split("/")[1] for k in s if s[k] and k.startswith(("科/","掌握/","进度/","考试/","候选/","考时/","目标/"))})
@@ -422,6 +424,151 @@ def daily(args):
 
 
 
+def pace(root, d, version, state, courses, cfg):
+    """Build a dated lesson navigator from reviewed, relative-duration steps."""
+    import tempfile
+    path = root / f"{d}-本节节奏.html"
+    marker = "<!doctype html><!-- finals-sync:pace -->"
+    if path.is_symlink() or (path.exists() and not path.read_text(encoding="utf8").startswith(marker)):
+        print("保留非托管节奏页", path)
+        return {}
+    tasks = list(slots(state.get("日/"+d, "")))
+    specs = cfg.get("rhythm", {}).get(d, {})
+    if not isinstance(specs, dict):
+        print("节奏待补",d,"需要按任务名配置")
+        specs = {}
+    cards, tabs, ready = [], [], {}
+    def ref(label, file, page=0):
+        file = (root / file).resolve()
+        if not file.is_relative_to(root.resolve()) or not file.is_file() or file.suffix.lower() not in (".md",".pdf",".docx",".pptx",".png",".jpeg",".jpg",".txt"):
+            raise ValueError("资料不可用 "+file.name)
+        if type(page)!=int or page<0 or (page and file.suffix.lower()!=".pdf"):
+            raise ValueError("文件页设置错误")
+        uri = file.as_uri() + ("#page="+str(page) if page else "")
+        return '<a target="_blank" rel="noopener" href="'+escape(uri)+'">'+escape(label)+'</a>'
+    def reader(name, p):
+        original = ref("打开原文件 ↗", p)
+        text = escape(p.read_text(encoding="utf-8-sig"))
+        return '<details><summary>'+escape(name)+'</summary>'+original+'<article>'+text+'</article></details>'
+    for start, end, period, task in tasks:
+        item = specs.get(task)
+        if not item:
+            continue
+        key = d+"/"+period[:5]
+        status = state.get("状态/"+key) or state.get("完成/"+key) or "已排"
+        if any(w in task+status for w in ("取消","延期","不可用","机动","自留","缺席","休息","考试")):
+            continue
+        try:
+            check(isinstance(item["title"],str) and item["title"].strip() and isinstance(item["goal"],str), "需要标题与目标")
+            check(sum(t==task for *_,t in tasks)==1, "当天任务名重复，请加序号")
+            course = task.split()[0]
+            tag = "s"+period[:5].replace(":","")
+            cur, rows, books = start, [], []
+            for minutes, action, result, refs in item["steps"]:
+                check(type(minutes)==int and 0<minutes<=end-cur and action and result, "检查动作、产出和分钟")
+                stop = cur + minutes
+                links = "　".join(ref(*v) for v in refs)
+                check(links or "休息" in action, "缺少步骤来源")
+                rows.append(f'<div class="row" data-a="{cur}" data-b="{stop}"><time>{clock(cur)}–{clock(stop)}</time><div><b>{escape(action)}</b><small>{escape(result)}</small></div><div>{links}</div></div>')
+                cur = stop
+            check(cur==end, f"需 {end-start} 分，实际 {cur-start} 分")
+            # Never copy private notes into a page without explicit opt-in.
+            check(isinstance(item.get("also", []), list), "also 应为科目数组")
+            for subject in dict.fromkeys([course]+item.get("also", [])) if item.get("embed") is True else []:
+                folder = Path(courses[subject]).parent/"备课"/d
+                for title in ("讲义","练习","答案","讲评补页"):
+                    src = folder/(title+".md")
+                    if src.is_file():
+                        books.append(reader(subject+" · "+title,src))
+            heading = "<h3>随堂资料</h3>" if books else ""
+            title, goal = escape(item["title"]), escape(item["goal"])
+            tabs.append(f'<a href="#{tag}"><time>{period.replace("-","–")}</time>{escape(course)} · {title}</a>')
+            cards.append(f'<section id="{tag}" data-a="{start}" data-b="{end}"><small>{escape(course)}　/　{period}　·　{end-start} 分钟　·　{escape(status)}</small><h2>{title}</h2><p>{goal}</p><div class="sheet">{"".join(rows)}</div>{heading}{"".join(books)}</section>')
+            ready[period] = (path, tag, item["title"])
+            print("本节节奏", d, period, task, str(path)+"#"+tag)
+        except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
+            print("节奏待补",d,period,task,exc)
+    if not ready and not path.exists():
+        return {}
+    page = marker+"""<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本节节奏 · """+d+"""</title><style>
+*{box-sizing:border-box}body{margin:auto;max-width:1080px;padding:30px 4% 80px;color:#183a35;background:#f3f5f0;font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+header,footer{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;color:#5e706b;font-size:14px;gap:10px}
+h1{font-size:32px;margin:18px 0}h2{font-size:26px;margin:4px 0}h3{font-size:18px;margin:24px 0 10px}
+p{margin:4px 0 18px;color:#455d58}a{color:#076c61;text-underline-offset:4px;text-decoration-color:#9cc7bc}a:hover{color:#994612}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:28px}
+nav a,details,.sheet{background:white;border:1px solid #dae3dc;border-radius:14px}
+nav a{padding:12px 16px;text-decoration:none;font-weight:600}nav a[aria-current=true]{background:#134e47;color:white}
+time{font:600 14px/1.8 Consolas,monospace;display:block;font-variant-numeric:tabular-nums}
+nav time{font-weight:400}small{display:block;font-size:14px;color:#586f69}
+.sheet{overflow:hidden}.row{display:grid;grid-template-columns:120px 1.35fr 1fr;gap:12px;padding:15px 20px;align-items:center}
+.row+.row{border-top:1px solid #e5ece7}.row>div:last-child{font-size:14px}.row.live{background:#fff5d9;box-shadow:inset 4px 0 #db9124}.live time:after{content:"  当前";color:#945111;display:block}
+details{padding:10px 16px;margin-bottom:7px}summary{cursor:pointer;font-weight:600}details[open] summary{margin-bottom:12px}
+article{max-width:760px;margin:12px auto;font:17px/1.95 system-ui;overflow-wrap:anywhere;white-space:pre-wrap}
+article strong{color:#096458}article h3{margin:8px 0 6px;scroll-margin:32px}details{scroll-margin:24px}.up{position:fixed;right:4%;bottom:22px;background:#134e47;color:white;border-radius:28px;padding:8px 16px;font-size:14px}.up[hidden]{display:none}article .eq{display:block;overflow-x:auto;padding:10px 0}math{font-size:1.13em}
+footer{margin-top:24px}button{font:inherit;background:none;color:#126655;border:0;cursor:pointer;padding:0}
+@media(max-width:680px){body{padding:17px 14px}nav{grid-template-columns:1fr 1fr;gap:6px}nav a{font-size:13px;padding:10px}.row{display:block;padding:12px 16px}.row>div:last-child{margin-top:5px}.live time:after{display:inline}h2{font-size:22px}}
+</style><body data-date=""" + '"'+d+'">' + f'<header><span>课程复习　/　{d}　·　v{version}</span><button onclick="follow()">按时间定位 ↗</button></header><h1>本节节奏</h1><nav>{"".join(tabs)}</nav><div id="hint"></div>'+("".join(cards) or "安排已更新，暂无核实过的分段。")+f'<footer><span>文件页从 1 开始 · 更新后请刷新</span><a href="{escape((HOME/"index.html").as_uri())}">全局看板 ↗</a></footer>'
+    mathfile = HOME/"katex.min.js"
+    if cfg.get("localKatex") is True and mathfile.is_file():
+        page += '<script src="'+escape(mathfile.as_uri())+'"></script>'
+    page += r"""
+<script>
+const blocks=[...document.querySelectorAll('section')],tabs=[...document.querySelectorAll('nav a')],hint=document.querySelector('#hint')
+function follow(){history.replaceState(null,'',location.href.split('#')[0]);paint()}
+function paint(){
+ const now=new Date(),day=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-')
+ const t=day===document.body.dataset.date?60*now.getHours()+now.getMinutes():-1
+ const active=e=> +e.dataset.a<=t && t<+e.dataset.b
+ const pin=blocks.find(e=>'#'+e.id===location.hash)
+ const target=pin||blocks.find(e=>t<+e.dataset.b)||blocks.at(-1)
+ hint.textContent=location.hash&&!pin?'这个时段已调整，请按新时间选择。':''
+ blocks.forEach((e,i)=>{e.hidden=e!==target;tabs[i].setAttribute('aria-current',String(!e.hidden))})
+ document.querySelectorAll('.row').forEach(e=>e.classList.toggle('live',active(e)))
+}
+tabs.forEach(a=>a.onclick=ev=>{ev.preventDefault();history.pushState(null,'',a.hash);paint();scrollTo(0,0)})
+onhashchange=paint;onpopstate=paint;paint();setInterval(paint,15000)
+document.querySelectorAll('details').forEach(box=>box.ontoggle=()=>{
+ const el=box.querySelector('article');if(!box.open||el.dataset.ready)return
+ const src=el.textContent.split('\n').filter(line=>!line.startsWith('# ')&&!line.startsWith('[')).join('\n').trim();el.replaceChildren();el.dataset.ready='1'
+ const add=(type,t)=>{const x=document.createElement(type);x.textContent=t;el.append(x);return x}
+ for(const chunk of src.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\[[^\]\n]+\]\([^\n)]*\)|^#{1,4} [^\n]+|\*\*[^*\n]+\*\*)/gm)){
+ if(!chunk)continue; else if(chunk.startsWith('$')&&window.katex){const block=chunk.startsWith('$$'),n=block?2:1,x=add('span',chunk);if(block)x.className='eq'
+ try{katex.render(chunk.slice(n,-n),x,{displayMode:block,output:'mathml',trust:false,throwOnError:true})}catch{ x.textContent=chunk }}
+ else if(/^#{1,4} /.test(chunk))add('h3',chunk.replace(/^#+ /,''))
+ else if(chunk.startsWith('**'))add('strong',chunk.slice(2,-2))
+ else if(/^\[.*\]\(/.test(chunk)){const [label,u]=chunk.slice(1,-1).split('](');const link=add('a',label);if(/^(?:[A-Za-z]:\/|\/(?!\/))/.test(u)){link.href=(u.startsWith('/')?'file://':'file:///')+u;link.target='_blank';link.rel='noopener'}}
+ else el.append(document.createTextNode(chunk.replace(/^\n+(?=.)/s, m=>el.lastElementChild?.tagName==="H3" && el.lastChild===el.lastElementChild?"":m)))
+ }
+})
+const up=document.createElement('button');up.textContent='↑ 回到节奏';up.className='up';up.hidden=true;document.body.append(up)
+let last
+up.onclick=()=>{if(last&&last.offsetParent)last.scrollIntoView({block:'center'});else scrollTo(0,0);up.hidden=true}
+addEventListener('scroll',()=>up.hidden=scrollY<380)
+addEventListener('load',()=>{if(location.hash)scrollTo(0,0)})
+blocks.forEach(panel=>panel.querySelectorAll('.row a').forEach(a=>{
+ const book=[...panel.querySelectorAll('details')].find(b=>b.querySelector('a').href===a.href)
+ if(!book)return
+ a.onclick=e=>{
+  if(e.ctrlKey||e.metaKey||e.shiftKey)return
+  e.preventDefault();last=a;book.open=true;book.ontoggle()
+  const id=a.textContent.match(/(?:^|[ ·])([AMF]\d|[BSD]|§\d)(?=$|[ /·])/)
+  const target=id&&[...book.querySelectorAll('h3')].find(h=>h.textContent.split(' ')[0]===id[1])
+  ;(target||book).scrollIntoView({block:'start'})
+ }
+}))
+</script></body></html>"""
+    if not path.exists() or path.read_text(encoding="utf8")!=page:
+        with tempfile.NamedTemporaryFile(mode="w",encoding="utf8",dir=root,delete=False) as f:
+            f.write(page)
+        Path(f.name).replace(path)
+    return ready
+
+
+
+
+
+
 def plans(state, version):
     """Publish opt-in local views while the version check holds the DB lock."""
     import tempfile
@@ -481,10 +628,27 @@ def plans(state, version):
         overview += ["",cell(cfg["note"])]
     overview += ["", "时间与状态取自台账。细目按日期和任务匹配，调换课程后不沿用原时段的内容。", ""]
 
+    schedules = {}
+    rhythm = cfg.get("rhythm",{})
+    if not isinstance(rhythm,dict):
+        print("节奏待补：rhythm 应按日期配置")
+        rhythm = {}
+        cfg["rhythm"] = {}
+    for d in sorted(set([today]+dates+list(rhythm))):
+        try:
+            day(d)
+        except ValueError:
+            print("节奏待补：日期无效",d)
+            continue
+        if d >= today and (d in rhythm or (root/f"{d}-本节节奏.html").is_file()):
+            try:
+                schedules[d] = pace(root,d,version,state,courses,cfg)
+            except (OSError, ValueError, TypeError) as exc:
+                print("节奏待补", d, exc)
     def section(d):
         title = f"{d}　周{'一二三四五六日'[day(d).weekday()]}"
         nav = root/f"{d}-学习导航.md"
-        out = ["## "+title+("　"+link("学习导航",nav) if nav.is_file() else ""), ""]
+        out = ["## "+title+("　"+link("学习导航",nav) if nav.is_file() and not schedules.get(d) else ""), ""]
         if not state.get("日/"+d):
             return out+["暂无已登记时段。",""]
         out += ["| 时间 | 科目 | 学习内容与验收 | 资料 | 状态 |","|---|---|---|---|---|"]
@@ -512,6 +676,11 @@ def plans(state, version):
                         refs.append(link(name,file))
                         if d==today:
                             print("本日资料",c,name,file)
+            if t in schedules.get(d,{}) and not status.startswith("待复核"):
+                dest,tag,title = schedules[d][t]
+                if d == today:
+                    desc = title
+                refs = [link("本节节奏",dest)[:-1]+"#"+tag+")"]+refs
             out.append("| "+" | ".join(map(cell,[t,c,desc," · ".join(refs) or "—",status]))+" |")
         return out+[""]
 
@@ -522,6 +691,8 @@ def plans(state, version):
     publish(current,["# 今日学习计划", "", link("期末复习总计划",full)+" · "+header,""]+now)
     print("今日学习计划",current)
     print("期末复习总计划",full)
+    if schedules.get(today):
+        return root/f"{today}-本节节奏.html"
 
 
 def main(args):
@@ -613,10 +784,11 @@ def main(args):
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT max(v) FROM log").fetchone()[0] in (None,v):
             try:
-                plans(s,v)
+                pace_path = plans(s,v)
             except (ValueError,OSError,KeyError,TypeError,AttributeError) as e:
+                pace_path = None
                 print("计划文档刷新失败，台账已读取或提交",e)
-            board(s,v,days,queue,risks,authors)
+            board(s,v,days,queue,risks,authors,pace_path)
         db.commit()
     except (OSError,sqlite3.Error) as e:
         print("台账已读取或提交，看板刷新失败",e)
