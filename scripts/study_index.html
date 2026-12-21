@@ -1,0 +1,52 @@
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>学习速查</title>
+<style>
+*{box-sizing:border-box}body{max-width:880px;margin:auto;padding:36px 5% 96px;background:#f3f6f2;color:#193b34;font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+h1{margin:0;font-size:30px;letter-spacing:2px}p,small{color:#526d65}p{margin:4px 0 20px;font-size:14px}
+input,button,select{font:inherit;border:1px solid #cddad4;border-radius:10px;background:white;color:inherit;padding:9px 13px}
+input{width:100%;padding:14px 16px}nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0}
+button{cursor:pointer}button[aria-pressed=true]{color:white;background:#14584b}#count{margin-left:auto}
+article{padding:14px 18px;border-radius:13px;background:white;border:1px solid #dce6dd;margin:10px 0;overflow-wrap:anywhere}
+a{color:#096455;text-underline-offset:4px}strong,summary{font-weight:600}summary{cursor:pointer}
+.note{padding:10px 0;white-space:pre-wrap}small{display:block;font-size:14px}details a{display:inline-block;margin-top:6px}
+@media(max-width:560px){body{padding-top:20px}button{padding:7px 10px}article{padding:12px}#count{width:100%}}
+</style>
+<h1>学习速查</h1>
+<p>按主题、课程、日期或题号查找。解析单独列出，展开卡片才显示要点。</p>
+<input id="q" type="search" aria-label="查找资料" placeholder="输入关键词或题号，可用空格组合" autocomplete="off">
+<nav aria-label="范围"><button>常用</button><button>资料</button><button>解析</button><small id="count" role="status"></small></nav>
+<main></main>
+<script>
+const records=%%ITEMS%%,q=document.querySelector('#q'),buttons=[...document.querySelectorAll('nav button')],main=document.querySelector('main')
+let scope=''
+function element(parent,tag,text){
+ const e=document.createElement(tag);e.textContent=text;parent.append(e);return e
+}
+function paint(){
+ const words=q.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+ const active=scope||(words.length?'':records.some(r=>r[0]==='常用')?'常用':'资料')
+ for(const b of buttons)b.setAttribute('aria-pressed',String(b.textContent===active))
+ main.replaceChildren()
+ let count=0
+ for(const [kind,title,context,url,note] of records){
+  if(active?kind!==active:kind==='解析')continue
+  const text=(title+' '+context).toLowerCase()
+  if(!words.every(w=>/^[a-z](?:\d+[a-z]?)?$/.test(w)?text.split(/\s+/).includes(w):text.includes(w)))continue
+  const row=element(main,'article','')
+  if(note){
+   const card=element(row,'details','')
+   element(card,'summary',title)
+   element(card,'div',note).className='note'
+   if(url)element(card,'a','回到资料 ↗').href=url
+  }else if(url)element(row,'a',title).href=url
+  else element(row,'strong',title)
+  if(context)element(row,'small',context)
+  count++
+ }
+ document.querySelector('#count').textContent=count+' 项'
+ if(!count)element(main,'p','没找到匹配项。请切换范围或减少关键词。')
+}
+buttons.forEach(b=>b.onclick=()=>{scope=b.textContent;paint()})
+q.oninput=()=>{if(scope!=='解析')scope='';paint()}
+paint()
+</script></html>

@@ -130,6 +130,54 @@ class Reading(unittest.TestCase):
         return self.call("review_turns",self.today,"--sessions",self.base/"logs",
                          "--workspace",self.root,"--format",fmt,*args,ok=ok)
 
+    def test_pair_check_matches_the_original_assignment(self):
+        answer = self.folder/"答案.md"
+        before = self.body.read_bytes()
+        out = self.call("lesson_index","pair",self.body,answer,"--expect","Q1","Q12","Q20",ok=False)
+        for text in ["解析缺少 Q1", "题面缺少 Q20", "解析缺少 Q20"]:
+            self.assertIn(text,out)
+        answer.write_text("## Q1 A\nX\n## Q12 B\nY\n",encoding="utf8")
+        self.call("lesson_index","pair",self.body,answer,"--expect","Q1","Q12")
+        answer.write_text("## Q12 A\n## Q12 B\nX",encoding="utf8")
+        out = self.call("lesson_index","pair",self.body,answer,ok=False)
+        self.assertIn("解析重复 Q12",out)
+        self.assertIn("解析空节 Q12",out)
+        self.assertEqual(self.body.read_bytes(),before)
+
+    def test_study_index_and_deep_links(self):
+        index = self.root/"学习速查.html"
+        self.assertFalse(index.exists())
+        (self.home/"study-index.json").write_text(json.dumps({"enabled":True, "cards":[
+            {"title":"概念比较", "keywords":"辨析", "note":"</script><script>example()</script>"}]}))
+        (self.root/"2000-01-01-本节节奏.html").write_text("UNRELATED")
+        self.call("sync","brief")
+        text = index.read_text(encoding="utf8")
+        for secret in ("SOLUTION_ONLY","UNLISTED_PRIVATE_NOTES","UNRELATED","<script>example()"):
+            self.assertNotIn(secret,text)
+        self.assertIn("学习速查.html",self.page.read_text(encoding="utf8"))
+        self.assertIn("概念比较",self.call("lesson_index","find","辨析"))
+        self.assertNotIn("Q12",self.call("lesson_index","find","Q1"))
+        out = self.call("lesson_index","find","q12")
+        self.assertIn("#s0900-b2-qQ12",out)
+        self.assertNotIn("答案",out)
+        self.assertIn("#s0900-b1-qQ12",self.call("lesson_index","find","Q12","--answers"))
+        self.call("lesson_links","link","Q12",self.page,"s0900-b2-qQ12")
+        self.call("lesson_links","link","Q13",self.page,"s0900-b2-qQ13",ok=False)
+
+    def test_legacy_bold_labels_and_fenced_examples(self):
+        self.body.write_text("## Review\n**Q1　First** A\n**Q12 Second** B\n~~~\n## Q99 Example\n~~~\n",encoding="utf8")
+        answer = self.folder/"答案.md"
+        answer.write_text("## Q1 A\nX\n## Q12 B\nY\n", encoding="utf8")
+        self.call("lesson_index","pair",self.body,answer,"--expect","Q1","Q12")
+
+    def test_unmanaged_index_is_preserved(self):
+        index = self.root/"学习速查.html"
+        index.write_text("personal notes")
+        (self.home/"study-index.json").write_text('{"enabled":true}')
+        self.assertIn("保留非托管",self.call("sync","brief"))
+        self.assertEqual(index.read_text(),"personal notes")
+        self.assertNotIn("学习速查.html",self.page.read_text(encoding="utf8"))
+
     def test_visible_only_and_paging(self):
         log = self.base/"logs"
         log.mkdir()

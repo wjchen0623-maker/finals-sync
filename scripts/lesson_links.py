@@ -27,7 +27,14 @@ def link(label,p,anchor=''):
             if not re.fullmatch(r'page=[1-9][0-9]*',anchor):
                 raise ValueError('无效 PDF 定位')
         elif p.suffix.lower()=='.html' and re.fullmatch(r'[\w.-]+',anchor):
-            if not re.search(r"""\bid=["']"""+re.escape(anchor)+r"""["']""",read(p)):
+            html = read(p)
+            target = re.fullmatch(r"(s\d{4}-b\d+)-q([A-Z](?:\d+[a-z]?)?)", anchor)
+            if target and "data-question-links" in html:
+                from html import unescape
+                box = re.search(r'<details id="'+target[1]+r'"[^>]*>.*?<article>(.*?)</article>', html, re.S)
+                if not box or len(re.findall(r"^## "+target[2]+r"(?=$|[\s、.．｜|：:])", unescape(box[1]), re.M)) != 1:
+                    raise ValueError("题号缺失或重复 "+anchor)
+            elif not re.search(r"""\bid=["']"""+re.escape(anchor)+r"""["']""",html):
                 raise ValueError('锚点不存在 '+anchor)
         else:
             raise ValueError('无法验证定位 '+anchor)

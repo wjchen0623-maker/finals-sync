@@ -623,6 +623,8 @@ blocks.forEach(panel=>panel.querySelectorAll('.row a').forEach(a=>{
             if image.is_file() and not image.is_symlink():
                 pictures.append([file.as_uri()+f"#page={n}", image.as_uri()])
     template = Path(__file__).with_name("lesson_reader.html")
+    if cfg.get("_study_index_path"):
+        page = page.replace('<button onclick="follow()">', '<a href="学习速查.html">学习速查 ↗</a><button onclick="follow()">', 1)
     if template.is_file():
         data = json.dumps(pictures, ensure_ascii=True).replace("<", r"\u003c")
         viewer = template.read_text(encoding="utf8").replace("%%PAGES%%", data)
@@ -698,6 +700,20 @@ def plans(state, version):
     overview += ["", "时间与状态取自台账。细目按日期和任务匹配，调换课程后不沿用原时段的内容。", ""]
 
     schedules = {}
+    cfg.pop("_study_index_path", None)
+    indexer = Path(__file__).with_name("lesson_index.py")
+    if (HOME/"study-index.json").is_file() and indexer.is_file():
+        import runpy
+        try:
+            tools = runpy.run_path(str(indexer))
+            prefs = tools["settings"](HOME)
+            out = root/"学习速查.html"
+            if prefs and not out.is_symlink() and (not out.exists() or tools["read"](out).startswith(tools["MARKER"])):
+                cfg["_study_index_path"] = out
+            elif prefs:
+                print("保留非托管的学习速查页")
+        except (OSError, ValueError) as exc:
+            print("速查配置待核对", exc)
     rhythm = cfg.get("rhythm",{})
     if not isinstance(rhythm,dict):
         print("节奏待补：rhythm 应按日期配置")
@@ -756,6 +772,14 @@ def plans(state, version):
     now = section(today)
     for d in dates:
         overview.extend(now if d==today else section(d))
+    if cfg.get("_study_index_path"):
+        try:
+            index = tools["publish"](root, HOME, TODAY, prefs)
+            overview.insert(3, link("学习速查", index))
+            now.insert(0, link("学习速查", index)+"\n")
+            print("学习速查", index)
+        except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
+            print("速查刷新失败", exc)
     publish(full,overview)
     publish(current,["# 今日学习计划", "", link("期末复习总计划",full)+" · "+header,""]+now)
     print("今日学习计划",current)

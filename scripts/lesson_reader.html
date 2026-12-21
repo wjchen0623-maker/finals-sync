@@ -14,6 +14,8 @@ a[data-pdf]::after{content:" ▣";font-size:.83em}
 #sourceView .task{padding:8px 20px;background:#f7f4ea;font-size:14px;color:#654a24}
 #sourceView .task:empty{display:none}body:has(#sourceView[open]){overflow:hidden}
 details[id]{scroll-margin-top:16px}
+.question-links{display:inline-flex;flex-wrap:wrap;gap:10px;vertical-align:middle;margin-left:12px;font-size:14px;font-weight:400}
+.question-links a{color:#176552;text-decoration:underline;text-underline-offset:3px}
 
 article a.exam-source{display:inline-block;border-radius:9px;background:#115b50;color:white;line-height:1.5;font-size:16px;font-weight:600;padding:9px 16px;margin:7px 0;text-decoration:none}
 article a.exam-source:hover,article a.exam-source:focus-visible{background:#093f37;color:white}
@@ -24,7 +26,7 @@ article .copy-path{border:1px solid #b8d2c7;background:white;border-radius:6px;c
 <div class="toolbar"><strong></strong><button type="button">上一页</button><button type="button">下一页</button><button type="button">放大</button><a target="_blank" rel="noopener">打开 PDF ↗</a><button type="button">返回正文</button></div>
 <div class="task"></div><div class="photo"><img alt="教材原页"></div>
 </dialog>
-<script>
+<script data-question-links>
 (()=>{
 const pages=%%PAGES%%, box=document.querySelector('#sourceView'),photo=box.querySelector('.photo'),img=box.querySelector('img'),[prev,next,zoom,close]=box.querySelectorAll('button'), original=box.querySelector('a')
 const norm=s=>{try{return decodeURIComponent(s)}catch{return s}}
@@ -64,7 +66,45 @@ function examSource(a){
  }
  rest.before(path,copy)
 }
+const qid=/^([A-Z](?:\d+[a-z]?)?)(?=$|[\s、.．｜|：:])/
+const books=[...document.querySelectorAll('details[id]')]
+const codes=new Map(books.map(book=>[book,[...book.querySelector('article').textContent.matchAll(/^## (.+)$/gm)]
+ .map(m=>m[1].trim().match(qid)?.[1]).filter(Boolean)]))
+function mate(book,id){
+ const name=book.querySelector('summary').textContent.trim()
+ const pairs=[]
+ for(const other of book.parentElement.querySelectorAll('details[id]')){
+  if(other===book||!codes.get(other)?.includes(id))continue
+  const label=other.querySelector('summary').textContent.trim()
+  const matches=(q,a)=>(q.endsWith('练习')&&a===q.slice(0,-2)+'答案')||
+   (q.endsWith('题面')&&a===q.slice(0,-2)+'解析')||a===q+'解析'
+  if(matches(name,label))pairs.push([other,'查看解析'])
+  else if(matches(label,name))pairs.push([other,'返回题面'])
+ }
+ return pairs.length===1?pairs[0]:null
+}
+function prepare(book){
+ if(!book.matches?.('details[id]')||book.dataset.ready||!book.querySelector('article[data-ready]'))return
+ book.dataset.ready='yes'
+ for(const heading of book.querySelectorAll('article h3')){
+  const id=heading.textContent.trim().match(qid)?.[1]
+  if(!id||codes.get(book).filter(x=>x===id).length!==1)continue
+  const actions=document.createElement('span')
+  actions.className='question-links'
+  heading.id=book.id+'-q'+id
+  heading.append(document.createTextNode(' '),actions)
+  function add(target,text){
+   const a=document.createElement('a');a.href='#'+target.id+'-q'+id;a.textContent=text
+   a.setAttribute('aria-label',id+' '+text)
+   actions.append(a)
+  }
+  add(book,'本题链接')
+  const pair=mate(book,id)
+  if(pair)add(...pair)
+ }
+}
 function mark(node){
+ prepare(node)
  node.querySelectorAll('a[href*="#page="]').forEach(a=>{examSource(a);if(pics.has(norm(a.href))){a.dataset.pdf='yes';a.title='在本页看原图，Ctrl + 单击打开原 PDF'}})
 }
 mark(document)
@@ -81,9 +121,14 @@ prev.onclick=()=>{n--;render()};next.onclick=()=>{n++;render()};close.onclick=()
 img.onclick=zoom.onclick=()=>{zoom.textContent=img.classList.toggle('zoom')?'适应窗口':'放大'}
 box.onkeydown=e=>{if(e.key==='ArrowLeft')prev.click();if(e.key==='ArrowRight')next.click()}
 function openBook(){
- const x=document.getElementById(location.hash.slice(1))
+ const [bookId,q]=location.hash.slice(1).split('-q')
+ const x=document.getElementById(bookId)
  if(!x||x.tagName!=='DETAILS')return
- x.parentElement.querySelectorAll('details[open]').forEach(b=>{if(b!==x)b.open=false});x.open=true;x.ontoggle();mark(x);requestAnimationFrame(()=>x.scrollIntoView({block:'start'}))
+ x.parentElement.querySelectorAll('details[open]').forEach(b=>{if(b!==x)b.open=false})
+ x.open=true;x.ontoggle();mark(x)
+ const heading=q&&document.getElementById(x.id+'-q'+q)
+ if(q&&!heading)document.getElementById('hint').textContent='题号已变，已打开整份资料，请重新核对。'
+ requestAnimationFrame(()=>(heading||x).scrollIntoView({block:'start'}))
 }
 window.addEventListener('load',openBook);window.addEventListener('hashchange',openBook);window.addEventListener('popstate',openBook)
 })()
