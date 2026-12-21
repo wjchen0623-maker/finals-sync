@@ -69,6 +69,27 @@ class Reading(unittest.TestCase):
         self.assertEqual(proc.returncode==0,ok,result)
         return result
 
+    def test_figures_are_local_to_one_book(self):
+        import base64
+        folder = self.folder/"figures"
+        folder.mkdir()
+        image = folder/"axis-1.png"
+        image.write_bytes(base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        (folder/"bad.png").write_text("not an image")
+        (self.folder/"other.png").write_bytes(image.read_bytes())
+        with self.body.open("a",encoding="utf8") as stream:
+            stream.write("![direction](figures/axis-1.png)\n![bad](figures/bad.png)\n"
+                         "![escape](figures/../other.png)\n![missing](figures/missing.png)\n")
+        result = self.call("sync","brief")
+        self.assertIn("配图待核",result)
+        page = self.page.read_text(encoding="utf8")
+        self.assertEqual(page.count(" data-figures="),1)
+        self.assertIn(image.as_uri(),page)
+        self.assertNotIn((self.folder/"other.png").as_uri(),page)
+        self.assertNotIn((folder/"bad.png").as_uri(),page)
+        self.assertNotIn((folder/"missing.png").as_uri(),page)
+
     def test_section_links_use_actual_books(self):
         text = self.page.read_text(encoding="utf8")
         self.assertNotIn("UNLISTED_PRIVATE_NOTES",text)

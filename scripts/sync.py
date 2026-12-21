@@ -441,6 +441,29 @@ def page_key(path, number):
     return hashlib.sha256(key.encode()).hexdigest() + ".jpg"
 
 
+def figure_data(root, book, text):
+    """Resolve only explicitly assigned PNGs beside this lesson. Reserve their layout."""
+    import re
+    images = {}
+    folder = book.resolve().parent / "figures"
+    for key in re.findall(r"!\[[^]\n]+\]\(([^)\n]+)\)", text):
+        try:
+            if not re.fullmatch(r"figures/[\w-]+\.png", key):
+                raise ValueError("请使用 figures/图名.png")
+            path = (folder / key[8:]).resolve()
+            if path.parent != folder or not path.is_relative_to(root.resolve()) or not path.is_file():
+                raise ValueError("文件缺失或越界")
+            with path.open("rb") as stream:
+                head = stream.read(24)
+            w, h = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+            if head[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or not (0 < w <= 12000 and 0 < h <= 12000):
+                raise ValueError("检查 PNG 尺寸和格式")
+            images[key] = [path.as_uri(), w, h]
+        except (ValueError, OSError, RuntimeError) as exc:
+            print("配图待核", book.name, key, exc)
+    return ' data-figures="' + escape(json.dumps(images)) + '"' if images else ""
+
+
 def pace(root, d, version, state, courses, cfg, collect=None):
     """Build a dated lesson navigator from reviewed, relative-duration steps."""
     import tempfile
@@ -484,7 +507,7 @@ def pace(root, d, version, state, courses, cfg, collect=None):
             if not file.startswith(("//", "\\")) and "://" not in file:
                 request(label, (p.parent/file).resolve(), int(n))
         ident = f"{tag}-b{len(books)+1}"
-        return (f'<details id="{ident}" data-file="{escape(p.as_uri())}" data-label="{escape(name)}">'
+        return (f'<details id="{ident}" data-file="{escape(p.as_uri())}" data-label="{escape(name)}"{figure_data(root,p,text)}>'
                 f'<summary>{escape(name)}</summary><article>{escape(text)}</article></details>')
     for start, end, period, task in tasks:
         item = specs.get(task)
@@ -583,11 +606,24 @@ document.querySelectorAll('details').forEach(box=>box.ontoggle=()=>{
  const el=box.querySelector('article');if(!box.open||el.dataset.ready)return
  const src=el.textContent.split('\n').filter(line=>!line.startsWith('# ')).join('\n').trim();el.replaceChildren();el.dataset.ready='1'
  const add=(type,t)=>{const x=document.createElement(type);x.textContent=t;el.append(x);return x}
- for(const chunk of src.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\[[^\]\n]+\]\([^\n)]*\)|^#{1,4} [^\n]+|\*\*[^*\n]+\*\*)/gm)){
+ const figures=JSON.parse(box.dataset.figures||'{}')
+ for(const chunk of src.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$|!?\[[^\]\n]+\]\([^\n)]*\)|^#{1,4} [^\n]+|\*\*[^*\n]+\*\*)/gm)){
  if(!chunk)continue; else if(chunk.startsWith('$')&&window.katex){const block=chunk.startsWith('$$'),n=block?2:1,x=add('span',chunk);if(block)x.className='eq'
  try{katex.render(chunk.slice(n,-n),x,{displayMode:block,output:'mathml',trust:false,throwOnError:true})}catch{ x.textContent=chunk }}
  else if(/^#{1,4} /.test(chunk))add('h3',chunk.replace(/^#+ /,''))
  else if(chunk.startsWith('**'))add('strong',chunk.slice(2,-2))
+ else if(chunk.startsWith('![')){
+  const [caption,key]=chunk.slice(2,-1).split(']('), data=figures[key]
+  if(!Array.isArray(data)){add('small','配图待核 · '+caption);continue}
+  const [uri,w,h]=data,fig=add('figure',''),a=document.createElement('a'),pic=new Image(w,h)
+  a.href=uri;a.target='_blank';a.rel='noopener';a.title='点击放大示意图'
+  pic.alt=caption;pic.style.cssText='width:100%;height:auto;display:block;cursor:zoom-in'
+  fig.style.cssText='margin:8px auto;max-width:860px;white-space:normal'
+  const label=document.createElement('figcaption')
+  label.textContent=caption;label.style.cssText='font-size:15px;line-height:1.6;color:#36534e'
+  pic.onerror=()=>{a.textContent='配图加载失败，请检查原图'}
+  a.append(pic);fig.append(a,label);pic.src=uri
+ }
  else if(/^\[.*\]\(/.test(chunk)){
   const [label,u]=chunk.slice(1,-1).split(']('),link=add('a',label)
   let url;try{url=new URL(/^[A-Za-z]:\//.test(u)?'file:///'+u:u,box.dataset.file)}catch{continue}
