@@ -6,6 +6,10 @@
 !/agents/openai.yaml
 !/scripts/
 !/scripts/sync.py
+!/scripts/setup.py
+!/scripts/demo.py
+!/scripts/velocity.png
+!/test_setup.py
 !/scripts/lesson_reader.html
 !/scripts/lesson_index.py
 !/scripts/study_index.html

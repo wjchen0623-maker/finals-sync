@@ -81,7 +81,12 @@ def start(day, clock):
              if s.strip().startswith(clock+"-")]
     if sections.version != str(version) or tasks != [sections.task]:
         raise ValueError("网页过期或无该时段，请运行 sync.py brief 并检查日表")
-    item = config("plan")["rhythm"][day][sections.task]
+    plan = config("plan")
+    item = plan.get("rhythm",{}).get(day,{}).get(sections.task)
+    if item is None and plan.get("autoRhythm") is True:
+        item = {"steps": []}  # Automatically generated steps reference only the embedded books.
+    if not item:
+        raise ValueError("已调整节奏配置，请先刷新网页")
     result = [link("本节节奏 "+clock, page, tag), link("今日学习计划","今日学习计划.md"),
               link("期末复习总计划","期末复习总计划.md")]
     for label, anchor in sections.books.values():

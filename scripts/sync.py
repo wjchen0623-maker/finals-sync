@@ -464,6 +464,35 @@ def figure_data(root, book, text):
     return ' data-figures="' + escape(json.dumps(images)) + '"' if images else ""
 
 
+def automatic_steps(root, d, task, courses, minutes):
+    """Optional fallback for scheduled lessons without a reviewed step plan."""
+    name, _, topic = task.partition(" ")
+    files = {}
+    if name in courses:
+        folder = Path(courses[name]).parent / "备课" / d
+        for label in ("讲义", "练习", "答案", "讲评补页"):
+            file = folder / (label + ".md")
+            if file.is_file() and file.resolve().is_relative_to(root):
+                files[label] = (label, str(file), 0)
+    steps = []
+    if not files:
+        steps.append([minutes, topic or "按计划学习", "据实记录学习断点", []])
+    elif minutes < 15 or not ("练习" in files and "答案" in files):
+        steps.append([minutes, topic or "阅读随堂资料", "记录疑问和下一步", list(files.values())])
+    else:
+        rest = 5 if minutes >= 55 else 0
+        intro = (minutes-rest)//4 if "讲义" in files else 0
+        review = (minutes-rest)//3
+        if intro:
+            steps.append([intro, "回顾本节要点", "写下要解决的问题", [files["讲义"]]])
+        steps.append([minutes-rest-intro-review, "独立练习", "保留独立作答", [files["练习"]]])
+        if rest:
+            steps.append([rest, "休息", "离开屏幕", []])
+        steps.append([review, "核对与复测", "标记第一处困难", [files[k] for k in ("答案","讲评补页") if k in files]])
+    return {"title": topic or name, "embed": bool(files), "steps": steps,
+            "goal": "自动分段 · 以本节资料为准" if files else "已排课 · 尚无本节资料"}
+
+
 def pace(root, d, version, state, courses, cfg, collect=None):
     """Build a dated lesson navigator from reviewed, relative-duration steps."""
     import tempfile
@@ -511,13 +540,16 @@ def pace(root, d, version, state, courses, cfg, collect=None):
                 f'<summary>{escape(name)}</summary><article>{escape(text)}</article></details>')
     for start, end, period, task in tasks:
         item = specs.get(task)
-        if not item:
-            continue
+        auto = cfg.get("autoRhythm") is True and task not in specs
         key = d+"/"+period[:5]
         status = state.get("状态/"+key) or state.get("完成/"+key) or "已排"
         if any(w in task+status for w in ("取消","延期","不可用","机动","自留","缺席","休息","考试")):
             continue
         try:
+            if auto:
+                item = automatic_steps(root,d,task,courses,end-start)
+            if not item:
+                continue
             check(isinstance(item["title"],str) and item["title"].strip() and isinstance(item["goal"],str), "需要标题与目标")
             check(sum(t==task for *_,t in tasks)==1, "当天任务名重复，请加序号")
             course = task.split()[0]
@@ -528,6 +560,8 @@ def pace(root, d, version, state, courses, cfg, collect=None):
                 check(type(minutes)==int and 0<minutes<=end-cur and action and result, "检查动作、产出和分钟")
                 stop = cur + minutes
                 links = "　".join(ref(*v) for v in refs)
+                if auto and not item["embed"]:
+                    links = "待备课"
                 check(links or "休息" in action, "缺少步骤来源")
                 rows.append(f'<div class="row" data-a="{cur}" data-b="{stop}"><time>{clock(cur)}–{clock(stop)}</time><div><b>{escape(action)}</b><small>{escape(result)}</small></div><div>{links}</div></div>')
                 cur = stop
@@ -761,7 +795,7 @@ def plans(state, version):
         except ValueError:
             print("节奏待补：日期无效",d)
             continue
-        if d >= today and (d in rhythm or (root/f"{d}-本节节奏.html").is_file()):
+        if d >= today and (d in rhythm or cfg.get("autoRhythm") is True or (root/f"{d}-本节节奏.html").is_file()):
             try:
                 schedules[d] = pace(root,d,version,state,courses,cfg)
             except (OSError, ValueError, TypeError) as exc:
