@@ -7,6 +7,10 @@
 !/scripts/
 !/scripts/sync.py
 !/scripts/setup.py
+!/scripts/renderers.py
+!/scripts/pdfium.txt
+!/scripts/onboarding.py
+!/test_onboarding.py
 !/scripts/demo.py
 !/scripts/velocity.png
 !/test_setup.py

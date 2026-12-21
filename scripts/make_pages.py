@@ -1,16 +1,16 @@
-"""Opt-in local PDF previews. Run before sync.py brief. Requires Poppler."""
+"""Render local PDF previews with Poppler or private PDFium."""
 import argparse
 import json
 import os
 from pathlib import Path
 import runpy
-import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
 sync = runpy.run_path(str(Path(__file__).with_name("sync.py")))
+tools = runpy.run_path(str(Path(__file__).with_name("renderers.py")))
 home = sync["HOME"]
 
 
@@ -34,36 +34,34 @@ def selected(day):
 
 def render(exe, cache, path, number):
     target = cache/sync["page_key"](path, number)
-    if target.is_symlink():
+    if target.is_symlink() or target.with_suffix(".png").is_symlink():
         raise ValueError("跳过缓存软链接")
-    if target.is_file():
+    if target.is_file() or target.with_suffix(".png").is_file():
         return
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
-        stem = Path(tmp)/"page"
-        result = subprocess.run(
-            [exe, "-f", str(number), "-l", str(number), "-singlefile", "-jpeg",
-             "-jpegopt", "quality=90", "-scale-to", "1840", str(path), str(stem)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        image = stem.with_suffix(".jpg")
-        if result.returncode or not image.is_file() or image.stat().st_size == 0:
-            raise ValueError("请核对页码、文件权限与 PDF 格式")
+        image = tools["convert"](exe,path,number,Path(tmp)/"page")
         if target.name != sync["page_key"](path, number):
             raise ValueError("原件已更改，请重新运行")
-        os.replace(image, target)
+        os.replace(image, target.with_suffix(image.suffix))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("day")
     args = parser.parse_args()
-    sync["day"](args.day)
-    refs = selected(args.day)
+    return generate(args.day)
+
+
+def generate(day, automatic=False):
+    sync["day"](day)
+    refs = selected(day)
     if not refs:
+        if automatic:
+            return 0
         raise ValueError("未找到有效课时的 PDF 页码")
-    exe = shutil.which("pdftoppm")
+    exe = tools["backend"](home)
     if not exe:
-        raise ValueError("未找到 Poppler 的 pdftoppm，仍可直接打开 PDF")
+        raise ValueError("未找到 PDF 渲染组件，请重跑 setup.py。仍可直接打开 PDF")
     cache = home/"lesson-pages"
     if cache.is_symlink():
         raise ValueError("缓存目录不能是软链接")
@@ -75,7 +73,8 @@ def main():
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             print(path.name, "PDF 第", n, "页", exc, file=sys.stderr)
             failures += 1
-    print(args.day, "原页", len(refs)-failures, "缺口", failures, "请运行 sync.py brief 刷新网页")
+    if failures or not automatic:
+        print(day, "原页", len(refs)-failures, "缺口", failures, "" if automatic else "请运行 sync.py brief 刷新网页")
     return int(failures > 0)
 
 

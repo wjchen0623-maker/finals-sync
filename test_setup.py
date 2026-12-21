@@ -27,6 +27,8 @@ class FirstRun(unittest.TestCase):
                         "tokenworks":self.temp/"roaming"/"tokenworks-desktop-harness"}
 
     def call(self,*args,script="setup",base=BASE,ok=True):
+        if script=="setup":
+            args=(*args,"--offline")
         result=subprocess.run([sys.executable,"-I","-X","utf8",str(base/"scripts"/(script+".py")),*args],
                               env=self.env,capture_output=True,encoding="utf8",timeout=40)
         out=result.stdout+result.stderr
@@ -42,7 +44,7 @@ class FirstRun(unittest.TestCase):
 
     def test_clean_install_and_sample(self):
         self.env["PATH"]=""
-        self.assertIn("缺少 pdftoppm",self.call())
+        self.assertIn("离线且无可用",self.call())
         self.assertEqual(self.db(),[(0,)])
         demo=self.home/"demo-v1"
         self.assertFalse((demo/"study.db").exists())

@@ -52,6 +52,11 @@ def validate(k, x):
         return
     if kind in ("考试", "目标"):
         day(x)
+    if k in ("约束/定时复盘","约束/定时备课") and x not in ("关闭","稍后"):
+        minute(x)
+    if (k=="约束/复习日期" or k.startswith("约束/复习日期/")) and x not in ("待定","稍后"):
+        start,end=x.split()
+        check(day(start)<=day(end),"复习开始日不能晚于结束日")
     if kind == "候选":
         for d in x.split(","):
             day(d)
@@ -617,9 +622,11 @@ article strong{color:#096458}article h3{margin:8px 0 6px;scroll-margin:32px}deta
 footer{margin-top:24px}button{font:inherit;background:none;color:#126655;border:0;cursor:pointer;padding:0}
 @media(max-width:680px){body{padding:17px 14px}nav{grid-template-columns:1fr 1fr;gap:6px}nav a{font-size:13px;padding:10px}.row{display:block;padding:12px 16px}.row>div:last-child{margin-top:5px}.live time:after{display:inline}h2{font-size:22px}}
 </style><body data-date=""" + '"'+d+'" data-version="'+str(version)+'">' + f'<header><span>课程复习　/　{d}　·　v{version}</span><button onclick="follow()">按时间定位 ↗</button></header><h1>本节节奏</h1><nav>{"".join(tabs)}</nav><div id="hint"></div>'+("".join(cards) or "安排已更新，暂无核实过的分段。")+f'<footer><span>文件页从 1 开始 · 更新后请刷新</span><a href="{escape((HOME/"index.html").as_uri())}">全局看板 ↗</a></footer>'
-    mathfile = HOME/"katex.min.js"
-    if cfg.get("localKatex") is True and mathfile.is_file():
-        page += '<script src="'+escape(mathfile.as_uri())+'"></script>'
+    if cfg.get("localKatex") is True:
+        import runpy
+        mathfile = runpy.run_path(str(Path(__file__).with_name("renderers.py")))["mathfile"](HOME,cfg)
+        if mathfile:
+            page += '<script src="'+escape(mathfile.as_uri())+'"></script>'
     page += r"""
 <script>
 const blocks=[...document.querySelectorAll('section')],tabs=[...document.querySelectorAll('nav a')],hint=document.querySelector('#hint')
@@ -690,6 +697,8 @@ blocks.forEach(panel=>panel.querySelectorAll('.row a').forEach(a=>{
     if not cache.is_symlink():
         for file, n in sorted(pages):
             image = cache/page_key(file, n)
+            if not image.is_file():
+                image = image.with_suffix(".png")
             if image.is_file() and not image.is_symlink():
                 pictures.append([file.as_uri()+f"#page={n}", image.as_uri()])
     template = Path(__file__).with_name("lesson_reader.html")
@@ -943,6 +952,15 @@ def main(args):
         authors.update(dict.fromkeys(delta,source))
     db.commit()
     print("版本",v,NOW.isoformat(timespec="minutes"),"当前平台",source)
+    # Render outside the write lock. The version check below still gates publication.
+    plan = HOME/"plan.json"
+    if (delta or args == ["brief"]) and plan.is_file() and s.get("日/"+str(TODAY)):
+        try:
+            if json.loads(plan.read_text(encoding="utf-8-sig")).get("autoPdf") is True:
+                import runpy
+                runpy.run_path(str(Path(__file__).with_name("make_pages.py")))["generate"](str(TODAY),True)
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, sqlite3.Error) as exc:
+            print("PDF 预览待补，保留原件链接", exc)
     try:
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT max(v) FROM log").fetchone()[0] in (None,v):

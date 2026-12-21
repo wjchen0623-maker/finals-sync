@@ -14,6 +14,7 @@ BASE = Path(__file__).resolve().parents[1]
 HOME = Path(os.environ.get("FINALS_HOME", Path.home()/".finals-sync")).expanduser()
 FILES = ["SKILL.md","README.md","RHYTHM.md","agents/openai.yaml"] + [
     "scripts/"+name for name in ("setup.py","demo.py","velocity.png","sync.py","lesson_links.py",
+    "renderers.py","pdfium.txt","onboarding.py",
     "lesson_index.py","lesson_reader.html","study_index.html","make_pages.py","review_turns.py")]
 MARKER = "<!doctype html><!-- finals-sync:start -->"
 
@@ -147,10 +148,15 @@ def initialize(args):
     else:
         root = (args.root or default).expanduser().resolve()
         plan = {"root":str(root),"rhythm":{},"autoRhythm":not courses}
+        plan.update(localKatex=True,managedKatex=True,autoPdf=True)
         if not args.root:
             plan["starterRoot"]=True
     require(not root.is_relative_to(BASE) and root!=HOME.resolve() and
             not root.is_relative_to((HOME/"demo-v1").resolve()),"请使用独立的私人学习根目录")
+    if args.enable_renderers:
+        if not plan.get("localKatex"):
+            plan["managedKatex"]=True
+        plan.update(localKatex=True,autoPdf=True)
     if args.enable_views:
         plan["autoRhythm"]=True
         prefs["enabled"]=True
@@ -181,6 +187,8 @@ def initialize(args):
     save("plan.json",plan)
     save("courses.json",updated)
     save("study-index.json",prefs)
+    renderer=runpy.run_path(str(BASE/"scripts/renderers.py"))
+    status=renderer["prepare"](HOME,plan,args.offline)
     if args.root:
         known={Path(v).expanduser().resolve().parent for v in updated.values()}
         for folder in sorted(root.iterdir()):
@@ -219,15 +227,23 @@ a:hover,a:focus-visible,nav:first-of-type a:first-child{background:#124e46;color
 <p>先告诉助手课程、可用时间和考试日期。登记日程后，从复习总览进入今天的课。计划有变化时请助手同步，再刷新页面。</p>"""+nav(links)
     if examples:
         page+="<h2>用一道物理题试试</h2><p>以下为虚构演示，不计入个人进度。打开练习，点图放大，再试试查看解析和返回题面。</p>"+nav(examples)
+    page+="<h2>阅读组件</h2>"
+    for title,message in status.items():
+        print(title,message)
+        page+="<p>"+escape(title+" · "+message)+"</p>"
+    if status["数学公式"].startswith("已就绪"):
+        file=renderer["mathfile"](HOME,plan)
+        page+='<script src="'+escape(file.as_uri())+'"></script>'
+        page+=r"""<p id="formula">公式未显示，请核实浏览器对本地脚本的支持。</p>
+<script>if(window.katex)katex.render(String.raw`\int_0^1 x^2\,dx=\frac{1}{3}`,
+document.querySelector('#formula'),{output:'mathml',trust:false})</script>"""
     write(start,page+"</html>")
     print("技能",BASE,"\n台账",HOME/"study.db","\n学习目录",root,"\n开始复习",start)
     for label,path,anchor in links:
         print(label,path)
     print("自动分段",plan.get("autoRhythm") is True,"学习速查",prefs.get("enabled") is True)
-    print("PDF 页内预览", "可用" if shutil.which("pdftoppm") else "可选，缺少 pdftoppm，保留 PDF 链接")
-    print("公式预览", "已配置" if plan.get("localKatex") is True and (HOME/"katex.min.js").is_file()
-          else "可选，未启用本地 KaTeX，保留公式源文")
     print("定时任务由宿主配置，安装未创建任务。")
+    runpy.run_path(str(BASE/"scripts/onboarding.py"))["show"](HOME)
 
 
 def main():
@@ -237,6 +253,8 @@ def main():
     parser.add_argument("--course",action="append",default=[],help="已确认的课程简称或 简称=子目录，可重复")
     parser.add_argument("--enable-views",action="store_true",help="为已有配置开启自动分段与速查")
     parser.add_argument("--no-demo",action="store_true",help="不创建演示")
+    parser.add_argument("--offline",action="store_true",help="只检查本地组件，不下载缺少的依赖")
+    parser.add_argument("--enable-renderers",action="store_true",help="为旧配置显式启用公式和 PDF 预览")
     args=parser.parse_args()
     require(sys.version_info>=(3,10),"需要 Python 3.10 或更高版本")
     for name in FILES:
