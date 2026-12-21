@@ -1,16 +1,23 @@
 # Finals Sync · 跨会话复习统筹
 
-让多个课程会话共用一张本地日程。可供 DeepSeek Harness、词元工坊（TokenWorks）和 Codex 共用。只需 Python 3.10+，不需要服务器或 API 密钥。
+让多个课程会话共用一张本地日程。可供 DeepSeek Harness、词元工坊（TokenWorks）和 Codex 共用。日程、台账和网页只需 Python 3.10+，不需要服务器或 API 密钥。
 
 ## 本节节奏 · 可选离线网页
 
 试试告诉助手“把今天这节课拆成几个步骤，列出每步时间、练习和课件页码，给我一个可以随时打开的本节节奏链接”。准备好日程和[分段配置](RHYTHM.md)后，执行 brief 即可在今日计划或看板中进入。页面能按本机时间高亮步骤、切换课程、直达原件，并可选展开本地讲义和答案。时段平移后重新运行 brief，步骤时间会跟着更新。没有配置时继续使用普通计划。
 
-所有内容在本机生成。网页可能包含私人路径和答案，请勿把生成的网页、台账或学习目录提交到公开仓库。安装本项目不会配置个人定时器、桌面提醒、口试或跨助手消息。
+| 需要什么 | 如何开启 |
+| --- | --- |
+| 点题号跳到题面，单独展开详解 | 在对应时段开启 `embed`，额外试卷用 `books` 逐份指定 |
+| 查看原卷、复制路径、翻页与放大 | [按页标注来源](RHYTHM.md#在网页里读真题)，需要页内图片时使用本地 Poppler |
+| 检查资料和获取开课链接 | `scripts/lesson_links.py check` 或 `start` |
+| 从多个学习会话补充复盘 | [单独运行只读工具](#可选的本地对话复盘)，明确指定会话目录与学习范围 |
+
+所有内容在本机生成。网页可能包含私人路径和答案，请勿把生成的网页、原页缓存、台账或学习目录提交到公开仓库。安装本项目不会配置个人定时器、桌面提醒、口试或跨助手消息。
 
 ## 安装
 
-把 SKILL.md、RHYTHM.md、agents 和 scripts 复制到 ~/.dsh/skills/finals-sync 或 ~/.codex/skills/finals-sync。词元工坊用户可把同样的文件放入其技能目录，Windows 常见位置为 %APPDATA%/tokenworks-desktop-harness/skills/finals-sync，以本机实际目录为准。各端使用同一版本。Windows 示例使用 Python 3，其他环境把技能命令换成本机 Python 3 路径。可以在用户级 AGENTS.md 中加入以下规则。
+把 SKILL.md、RHYTHM.md、README.md、agents 和整个 scripts 目录复制到 ~/.dsh/skills/finals-sync 或 ~/.codex/skills/finals-sync。词元工坊用户可把同样的文件放入其技能目录，Windows 常见位置为 %APPDATA%/tokenworks-desktop-harness/skills/finals-sync，以本机实际目录为准。各端使用同一版本。Windows 示例使用 Python 3，其他环境把技能命令换成本机 Python 3 路径。可以在用户级 AGENTS.md 中加入以下规则。
 
 > 涉及本人复习进度、排课、继续学习或错题反馈时主动加载 finals-sync。先读共享台账，核实后写入变更。用户要求不记录时遵从。
 
@@ -53,7 +60,7 @@ py -3 -I -X utf8 scripts/sync.py brief
 {"数学":"D:/Study/Math/MEMORY.md"}
 ~~~
 
-每次运行检测文件内容摘要。变化时提醒助手核实，不自动把笔记等同于学习成果。不会扫描聊天记录、在后台常驻或主动推送消息。
+每次运行检测文件内容摘要。变化时提醒助手核实，不自动把笔记等同于学习成果。常规台账命令不会扫描聊天记录、在后台常驻或主动推送消息。
 
 ## 命令
 
@@ -62,6 +69,7 @@ python -I -X utf8 scripts/sync.py brief
 python -I -X utf8 scripts/sync.py history
 python -I -X utf8 scripts/sync.py backup
 python -I -X utf8 test_sync.py
+python -I -X utf8 test_reading.py
 ~~~
 
 无参数查看全表并刷新看板。写入格式与例子见 [SKILL.md](SKILL.md)。多个写入者必须读取最新版本后合并。升级前先 backup，恢复时关闭所有写入者，保留当前数据库副本，将备份复制为 study.db，重新运行无参数命令。
@@ -72,7 +80,7 @@ python -I -X utf8 test_sync.py
 
 容量只计统一简称开头的日程，扣除已完成、自留、考试、休息、不可用和已经过去的时间。目标日计入，考试日保守排除。联合复习只算主科工时。机动建议按顺序分配，每块最多推荐一项，不自动改写日程。未登记任务和时段会影响估算。既有考期冲突会提示核对，新增同科复习块受考期校验。
 
-测试使用独立临时数据库。仓库不含个人日程、课程配置或真实作答。
+测试使用独立临时数据库、虚构的学习记录和程序生成的空白 PDF。缺少 Poppler 或 Python 3.14 时会跳过对应的可选测试。
 
 ## 每日复盘与报告位置
 
@@ -94,6 +102,19 @@ Codex 用户把 .dsh 换成 .codex。macOS 和 Linux 可用 python3 替代 py -3
 > 每天本地时间凌晨四点，用 finals-sync 复盘昨天。将日报保存到我的学习工作区根目录 D:/Study，结合各科记忆核对完成证据、卡点、考试风险和今天最重要的三项任务。保留已有笔记，向当前会话发送摘要和文件链接，不修改排课。
 
 确认考试时同时登记考试日期、考时及日表考试块。未确认的多个候选日期按最早日期倒排。新增同科复习不得排在该日或之后，原有冲突只提示。
+
+## 可选的本地对话复盘
+
+只在希望把学习对话纳入复盘时运行。选取自己的课程工作区和日志目录，避免将个人主目录、混合办公目录当作学习范围。按设备本地日期筛选。以下路径和日期均为示例，替换为自己的实际值。
+
+~~~sh
+python -I -X utf8 scripts/review_turns.py 2027-01-02 --format codex --sessions "D:/Logs/sessions" --workspace "D:/Study"
+python -I -X utf8 scripts/review_turns.py 2027-01-02 --format harness --sessions "D:/Logs/harness" --workspace "D:/Study"
+~~~
+
+- `codex` 读取含会话元数据的 `rollout-*.jsonl`。存档目录可另跑一次。`harness` 适配采用 `session.v4.jsonl.zstd` 的 DSH 或兼容客户端，需要 Python 3.14+。不同客户端的存储格式可能变化。无匹配或读取缺口均不能证明未学习。
+- 脚本先在本机按工作目录筛选，再从可见消息生成索引。默认只输出编号、首尾时刻和数量。只在原命令后加 `--session 编号` 才输出选定会话正文。长消息按提示用 `--first 序号 --offset 字符偏移` 继续。可重复传入 `--workspace`，会话工作目录需在其中一个目录内。
+- 脚本不联网、不写台账、不导出聊天文件。输出可能含私人信息。若由助手运行，要考虑宿主会如何处理终端输出。只选择相关学习会话，避免把原文贴进共享报告。自动任务、引用和助手带做需要复核，跨端复述的同一道题只计算一次。
 
 ## 自动生成复习计划
 

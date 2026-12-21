@@ -6,5 +6,10 @@
 !/agents/openai.yaml
 !/scripts/
 !/scripts/sync.py
+!/scripts/lesson_reader.html
+!/scripts/lesson_links.py
+!/scripts/make_pages.py
+!/scripts/review_turns.py
+!/test_reading.py
 !/test_sync.py
 !/RHYTHM.md

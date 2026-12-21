@@ -2,11 +2,13 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
+from urllib.parse import unquote
 
 HOME = Path(os.environ.get("FINALS_HOME", Path.home() / ".finals-sync"))
 NOW = datetime.now()
@@ -424,7 +426,22 @@ def daily(args):
 
 
 
-def pace(root, d, version, state, courses, cfg):
+def pdf_pages(label, page):
+    """Only a page range can extend a link. Question numbers and years cannot."""
+    for lo, hi in re.findall(r"(?:第|PDF)\s*(\d+)\s*[-–—~至～]\s*(\d+)\s*页", label, re.I):
+        if int(lo) == page:
+            check(page <= int(hi) < page + 16, "页码范围倒置或超过 16 页，请分段")
+            return range(page, int(hi) + 1)
+    return [page]
+
+
+def page_key(path, number):
+    st = path.stat()
+    key = json.dumps([str(path), number, st.st_mtime_ns, st.st_size])
+    return hashlib.sha256(key.encode()).hexdigest() + ".jpg"
+
+
+def pace(root, d, version, state, courses, cfg, collect=None):
     """Build a dated lesson navigator from reviewed, relative-duration steps."""
     import tempfile
     path = root / f"{d}-本节节奏.html"
@@ -438,18 +455,37 @@ def pace(root, d, version, state, courses, cfg):
         print("节奏待补",d,"需要按任务名配置")
         specs = {}
     cards, tabs, ready = [], [], {}
+    pages = set()
+    root = root.resolve()
+
+    def request(label, file, number):
+        check(file.is_relative_to(root) and file.is_file() and file.suffix.lower()==".pdf"
+              and number > 0, "PDF 文件或页码无效")
+        requested.update((file, n) for n in pdf_pages(label, number))
+
     def ref(label, file, page=0):
         file = (root / file).resolve()
         if not file.is_relative_to(root.resolve()) or not file.is_file() or file.suffix.lower() not in (".md",".pdf",".docx",".pptx",".png",".jpeg",".jpg",".txt"):
             raise ValueError("资料不可用 "+file.name)
         if type(page)!=int or page<0 or (page and file.suffix.lower()!=".pdf"):
             raise ValueError("文件页设置错误")
+        if page:
+            request(label, file, page)
         uri = file.as_uri() + ("#page="+str(page) if page else "")
         return '<a target="_blank" rel="noopener" href="'+escape(uri)+'">'+escape(label)+'</a>'
     def reader(name, p):
-        original = ref("打开原文件 ↗", p)
-        text = escape(p.read_text(encoding="utf-8-sig"))
-        return '<details><summary>'+escape(name)+'</summary>'+original+'<article>'+text+'</article></details>'
+        p = p.resolve()
+        check(p.parent in allowed and p.is_file() and p.suffix.lower()==".md", "请核对备课文件")
+        check(p not in included, "重复嵌入备课文件")
+        included.add(p)
+        text = p.read_text(encoding="utf-8-sig")
+        for label, uri, n in re.findall(r"\[([^\]\n]+)\]\(([^)\n]+?\.pdf)#page=(\d+)\)", text, re.I):
+            file = unquote(uri)
+            if not file.startswith(("//", "\\")) and "://" not in file:
+                request(label, (p.parent/file).resolve(), int(n))
+        ident = f"{tag}-b{len(books)+1}"
+        return (f'<details id="{ident}" data-file="{escape(p.as_uri())}" data-label="{escape(name)}">'
+                f'<summary>{escape(name)}</summary><article>{escape(text)}</article></details>')
     for start, end, period, task in tasks:
         item = specs.get(task)
         if not item:
@@ -464,6 +500,7 @@ def pace(root, d, version, state, courses, cfg):
             course = task.split()[0]
             tag = "s"+period[:5].replace(":","")
             cur, rows, books = start, [], []
+            requested, allowed, included = set(), set(), set()
             for minutes, action, result, refs in item["steps"]:
                 check(type(minutes)==int and 0<minutes<=end-cur and action and result, "检查动作、产出和分钟")
                 stop = cur + minutes
@@ -475,19 +512,33 @@ def pace(root, d, version, state, courses, cfg):
             # Never copy private notes into a page without explicit opt-in.
             check(isinstance(item.get("also", []), list), "also 应为科目数组")
             for subject in dict.fromkeys([course]+item.get("also", [])) if item.get("embed") is True else []:
-                folder = Path(courses[subject]).parent/"备课"/d
+                folder = (Path(courses[subject]).parent/"备课"/d).resolve()
+                check(folder.is_relative_to(root), "备课目录超出学习根目录")
+                allowed.add(folder)
                 for title in ("讲义","练习","答案","讲评补页"):
                     src = folder/(title+".md")
                     if src.is_file():
                         books.append(reader(subject+" · "+title,src))
+            if item.get("embed") is True:
+                check(isinstance(item.get("books", []), list), "books 应为文件数组")
+                for extra in item.get("books", []):
+                    src = (root/extra).resolve()
+                    books.append(reader(src.stem, src))
             heading = "<h3>随堂资料</h3>" if books else ""
             title, goal = escape(item["title"]), escape(item["goal"])
             tabs.append(f'<a href="#{tag}"><time>{period.replace("-","–")}</time>{escape(course)} · {title}</a>')
-            cards.append(f'<section id="{tag}" data-a="{start}" data-b="{end}"><small>{escape(course)}　/　{period}　·　{end-start} 分钟　·　{escape(status)}</small><h2>{title}</h2><p>{goal}</p><div class="sheet">{"".join(rows)}</div>{heading}{"".join(books)}</section>')
+            cards.append(f'<section id="{tag}" data-task="{escape(task)}" data-a="{start}" data-b="{end}"><small>{escape(course)}　/　{period}　·　{end-start} 分钟　·　{escape(status)}</small><h2>{title}</h2><p>{goal}</p><div class="sheet">{"".join(rows)}</div>{heading}{"".join(books)}</section>')
+            pages.update(requested)
             ready[period] = (path, tag, item["title"])
-            print("本节节奏", d, period, task, str(path)+"#"+tag)
+            if collect is None:
+                print("本节节奏", d, period, task, str(path)+"#"+tag)
         except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
+            if collect is not None:
+                raise ValueError(f"{period} 节奏待补 {exc}") from exc
             print("节奏待补",d,period,task,exc)
+    if collect is not None:
+        collect.update(pages)
+        return ready
     if not ready and not path.exists():
         return {}
     page = marker+"""<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -508,7 +559,7 @@ article{max-width:760px;margin:12px auto;font:17px/1.95 system-ui;overflow-wrap:
 article strong{color:#096458}article h3{margin:8px 0 6px;scroll-margin:32px}details{scroll-margin:24px}.up{position:fixed;right:4%;bottom:22px;background:#134e47;color:white;border-radius:28px;padding:8px 16px;font-size:14px}.up[hidden]{display:none}article .eq{display:block;overflow-x:auto;padding:10px 0}math{font-size:1.13em}
 footer{margin-top:24px}button{font:inherit;background:none;color:#126655;border:0;cursor:pointer;padding:0}
 @media(max-width:680px){body{padding:17px 14px}nav{grid-template-columns:1fr 1fr;gap:6px}nav a{font-size:13px;padding:10px}.row{display:block;padding:12px 16px}.row>div:last-child{margin-top:5px}.live time:after{display:inline}h2{font-size:22px}}
-</style><body data-date=""" + '"'+d+'">' + f'<header><span>课程复习　/　{d}　·　v{version}</span><button onclick="follow()">按时间定位 ↗</button></header><h1>本节节奏</h1><nav>{"".join(tabs)}</nav><div id="hint"></div>'+("".join(cards) or "安排已更新，暂无核实过的分段。")+f'<footer><span>文件页从 1 开始 · 更新后请刷新</span><a href="{escape((HOME/"index.html").as_uri())}">全局看板 ↗</a></footer>'
+</style><body data-date=""" + '"'+d+'" data-version="'+str(version)+'">' + f'<header><span>课程复习　/　{d}　·　v{version}</span><button onclick="follow()">按时间定位 ↗</button></header><h1>本节节奏</h1><nav>{"".join(tabs)}</nav><div id="hint"></div>'+("".join(cards) or "安排已更新，暂无核实过的分段。")+f'<footer><span>文件页从 1 开始 · 更新后请刷新</span><a href="{escape((HOME/"index.html").as_uri())}">全局看板 ↗</a></footer>'
     mathfile = HOME/"katex.min.js"
     if cfg.get("localKatex") is True and mathfile.is_file():
         page += '<script src="'+escape(mathfile.as_uri())+'"></script>'
@@ -520,7 +571,7 @@ function paint(){
  const now=new Date(),day=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-')
  const t=day===document.body.dataset.date?60*now.getHours()+now.getMinutes():-1
  const active=e=> +e.dataset.a<=t && t<+e.dataset.b
- const pin=blocks.find(e=>'#'+e.id===location.hash)
+ const pin=blocks.find(e=>'#'+e.id===location.hash.split('-b')[0])
  const target=pin||blocks.find(e=>t<+e.dataset.b)||blocks.at(-1)
  hint.textContent=location.hash&&!pin?'这个时段已调整，请按新时间选择。':''
  blocks.forEach((e,i)=>{e.hidden=e!==target;tabs[i].setAttribute('aria-current',String(!e.hidden))})
@@ -530,14 +581,18 @@ tabs.forEach(a=>a.onclick=ev=>{ev.preventDefault();history.pushState(null,'',a.h
 onhashchange=paint;onpopstate=paint;paint();setInterval(paint,15000)
 document.querySelectorAll('details').forEach(box=>box.ontoggle=()=>{
  const el=box.querySelector('article');if(!box.open||el.dataset.ready)return
- const src=el.textContent.split('\n').filter(line=>!line.startsWith('# ')&&!line.startsWith('[')).join('\n').trim();el.replaceChildren();el.dataset.ready='1'
+ const src=el.textContent.split('\n').filter(line=>!line.startsWith('# ')).join('\n').trim();el.replaceChildren();el.dataset.ready='1'
  const add=(type,t)=>{const x=document.createElement(type);x.textContent=t;el.append(x);return x}
  for(const chunk of src.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\[[^\]\n]+\]\([^\n)]*\)|^#{1,4} [^\n]+|\*\*[^*\n]+\*\*)/gm)){
  if(!chunk)continue; else if(chunk.startsWith('$')&&window.katex){const block=chunk.startsWith('$$'),n=block?2:1,x=add('span',chunk);if(block)x.className='eq'
  try{katex.render(chunk.slice(n,-n),x,{displayMode:block,output:'mathml',trust:false,throwOnError:true})}catch{ x.textContent=chunk }}
  else if(/^#{1,4} /.test(chunk))add('h3',chunk.replace(/^#+ /,''))
  else if(chunk.startsWith('**'))add('strong',chunk.slice(2,-2))
- else if(/^\[.*\]\(/.test(chunk)){const [label,u]=chunk.slice(1,-1).split('](');const link=add('a',label);if(/^(?:[A-Za-z]:\/|\/(?!\/))/.test(u)){link.href=(u.startsWith('/')?'file://':'file:///')+u;link.target='_blank';link.rel='noopener'}}
+ else if(/^\[.*\]\(/.test(chunk)){
+  const [label,u]=chunk.slice(1,-1).split(']('),link=add('a',label)
+  let url;try{url=new URL(/^[A-Za-z]:\//.test(u)?'file:///'+u:u,box.dataset.file)}catch{continue}
+  if(url.protocol==='file:'&&!url.host){link.href=url.href;link.target='_blank';link.rel='noopener'}
+ }
  else el.append(document.createTextNode(chunk.replace(/^\n+(?=.)/s, m=>el.lastElementChild?.tagName==="H3" && el.lastChild===el.lastElementChild?"":m)))
  }
 })
@@ -547,17 +602,31 @@ up.onclick=()=>{if(last&&last.offsetParent)last.scrollIntoView({block:'center'})
 addEventListener('scroll',()=>up.hidden=scrollY<380)
 addEventListener('load',()=>{if(location.hash)scrollTo(0,0)})
 blocks.forEach(panel=>panel.querySelectorAll('.row a').forEach(a=>{
- const book=[...panel.querySelectorAll('details')].find(b=>b.querySelector('a').href===a.href)
+ const book=[...panel.querySelectorAll('details')].find(b=>b.dataset.file===a.href)
  if(!book)return
  a.onclick=e=>{
   if(e.ctrlKey||e.metaKey||e.shiftKey)return
-  e.preventDefault();last=a;book.open=true;book.ontoggle()
-  const id=a.textContent.match(/(?:^|[ ·])([AMF]\d|[BSD]|§\d)(?=$|[ /·])/)
-  const target=id&&[...book.querySelectorAll('h3')].find(h=>h.textContent.split(' ')[0]===id[1])
+  e.preventDefault();last=a
+  panel.querySelectorAll('details[open]').forEach(b=>{if(b!==book)b.open=false})
+  book.open=true;book.ontoggle()
+  const id=a.textContent.match(/(?:^|[\s·])([A-Z]\d*|§\d+)(?=$|[\s/·、，–—-])/)
+  const target=id&&[...book.querySelectorAll('h3')].find(h=>h.textContent.trim().split(/[\s、.．｜|：:]+/)[0]===id[1])
   ;(target||book).scrollIntoView({block:'start'})
  }
 }))
 </script></body></html>"""
+    pictures = []
+    cache = HOME/"lesson-pages"
+    if not cache.is_symlink():
+        for file, n in sorted(pages):
+            image = cache/page_key(file, n)
+            if image.is_file() and not image.is_symlink():
+                pictures.append([file.as_uri()+f"#page={n}", image.as_uri()])
+    template = Path(__file__).with_name("lesson_reader.html")
+    if template.is_file():
+        data = json.dumps(pictures, ensure_ascii=True).replace("<", r"\u003c")
+        viewer = template.read_text(encoding="utf8").replace("%%PAGES%%", data)
+        page = page.removesuffix("</body></html>")+viewer+"</body></html>"
     if not path.exists() or path.read_text(encoding="utf8")!=page:
         with tempfile.NamedTemporaryFile(mode="w",encoding="utf8",dir=root,delete=False) as f:
             f.write(page)
